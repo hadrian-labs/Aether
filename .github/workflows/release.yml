@@ -81,11 +81,29 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install CUDA 13.3.1 toolkit
-        uses: Jimver/cuda-toolkit@v0.2.36
-        with:
-          cuda: "13.3.1"
-          method: "network"
-          sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "cccl"]'
+        shell: pwsh
+        run: |
+          $url = "https://developer.download.nvidia.com/compute/cuda/13.3.1/network_installers/cuda_13.3.1_windows_network.exe"
+          Invoke-WebRequest -Uri $url -OutFile "cuda_net.exe"
+          $p = Start-Process -FilePath ".\cuda_net.exe" -ArgumentList "-s", "nvcc_13.3", "cudart_13.3", "cublas_13.3", "cublas_dev_13.3", "cccl_13.3", "crt_13.3" -Wait -PassThru
+          Remove-Item -Force "cuda_net.exe" -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) {
+            Write-Error "CUDA installer failed with exit code $($p.ExitCode)"
+            exit $p.ExitCode
+          }
+          $cudaRoot = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.3"
+          if (-not (Test-Path "$cudaRoot\bin\x64\nvcc.exe") -and -not (Test-Path "$cudaRoot\bin\nvcc.exe")) {
+            Write-Error "nvcc.exe not found under $cudaRoot"
+            Get-ChildItem "$cudaRoot" -Recurse -Depth 2 -ErrorAction SilentlyContinue
+            exit 1
+          }
+          "CUDA_PATH=$cudaRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "$cudaRoot\bin\x64" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "$cudaRoot\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Verify nvcc
+        shell: cmd
+        run: nvcc --version
 
       - name: Build Aether (sm_120)
         shell: cmd
