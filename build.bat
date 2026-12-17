@@ -90,7 +90,7 @@ if errorlevel 1 (
 
 rem --- 4. Configure (re-run CMake whenever build is fresh or AETHER_MODELS changed) ---
 set "MODELS=%AETHER_MODELS%"
-if "%MODELS%"=="" set "MODELS=qwen4exp;deepseek41"
+if "%MODELS%"=="" set "MODELS=qwen4exp;inkling2;deepseek41"
 
 set "NEED_CFG=0"
 if not exist "%~dp0build\build.ninja" set "NEED_CFG=1"

@@ -39,7 +39,7 @@ jobs:
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CUDA_ARCHITECTURES=120 \
-            -DAETHER_MODELS="qwen4exp;deepseek41" \
+            -DAETHER_MODELS="qwen4exp;inkling2;deepseek41" \
             -DBUILD_TESTING=OFF
           cmake --build build --target aether -j
 
@@ -186,7 +186,12 @@ jobs:
           body: |
             ## Hadrian Aether `${{ github.ref_name }}` (Blackwell `sm_120`)
 
-            Prebuilt binaries compiled with **CUDA 13.3** (`qwen4exp;deepseek41`, `sm_120`).
+            Prebuilt binaries compiled with **CUDA 13.3** (`qwen4exp;inkling2;deepseek41`, `sm_120`).
+
+            ### Highlights
+            - Includes **`qwen4exp`**, **`inkling2`**, and **`deepseek41`** model adapters out of the box.
+            - Warp-parallel `split_tile_plan` (`2.8 us` in CUDA Graph), register-fused Block-16 Hadamard inside both `gate_up_tma` and `down_tma` (`0` register spill, `90.5%` GDDR7 peak), and full mixed-`v8` PDL chaining (`85.5%` peak in CUDA Graph + PDL).
+            - Includes standalone `aether-kernel-bench` microbenchmark and roofline report (`docs/kernel-benchmarks.md`).
 
             ### Quick Start (Prebuilt Archive)
             1. Extract the archive and keep `bin/aether` (or `bin\aether.exe`) inside the extracted folder.
@@ -194,6 +199,8 @@ jobs:
                - **Windows:** `python -m venv .venv` then `.venv\Scripts\pip install -r requirements.txt`
                - **Linux:** `python3 -m venv .venv` then `.venv/bin/pip install -r requirements.txt`
             3. Ensure **CUDA 13.x cuBLAS runtime** (`cublas64_13.dll` / `libcublas.so.13`) is available (via CUDA Toolkit 13.x on `PATH` / `LD_LIBRARY_PATH`, or `nvidia-cublas`).
-            4. Download [`Hadrian-Qwen4-35B-A3B-Blackwell-V2.aether`](https://huggingface.co/HadrianLabs/Qwen4-35B-A3B-Hadrian-Blackwell-V2-Aether) and launch with `bin/aether serve` (see `README.md`).
+            4. Download a Hadrian Labs `.aether` model and launch with `bin/aether serve`:
+               - [`Qwen4-35B-A3B-Hadrian-Blackwell-V2-Aether`](https://huggingface.co/HadrianLabs/Qwen4-35B-A3B-Hadrian-Blackwell-V2-Aether)
+               - [`Inkling-2-Mini-Hadrian-Aether`](https://huggingface.co/HadrianLabs/Inkling-2-Mini-Hadrian-Aether)
 
             Verify integrity against `SHA256SUMS.txt`.

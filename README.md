@@ -61,7 +61,7 @@ Measured on **Qwen4-35B-A3B** ([`Hadrian-Qwen4-35B-A3B-Blackwell-V2.aether`](htt
 
 ## Prebuilt Releases (Recommended)
 
-Prebuilt **Windows x64** and **Linux x86_64** archives compiled with **CUDA 13.3** (`qwen4exp;deepseek41`, `sm_120`) are published on the [Releases page](https://github.com/hadrian-labs/aether/releases) with `SHA256SUMS.txt`.
+Prebuilt **Windows x64** and **Linux x86_64** archives compiled with **CUDA 13.3** (`qwen4exp;inkling2;deepseek41`, `sm_120`) are published on the [Releases page](https://github.com/hadrian-labs/aether/releases) with `SHA256SUMS.txt`.
 
 1. Extract the release archive and keep `bin/aether` (or `bin\aether.exe`) inside the extracted folder.
 2. Create a local Python 3.12+ virtual environment inside that folder:
@@ -83,7 +83,7 @@ python -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
 ```
 
-This builds `bin\aether.exe` (default models: `qwen4exp;deepseek41`; override via `set AETHER_MODELS=...` before running `build.bat`). Ensure your CUDA `bin\x64` folder is on `PATH` when running `bin\aether.exe`.
+This builds `bin\aether.exe` (default models: `qwen4exp;inkling2;deepseek41`; override via `set AETHER_MODELS=...` before running `build.bat`). Ensure your CUDA `bin\x64` folder is on `PATH` when running `bin\aether.exe`.
 
 ### Linux
 
@@ -93,7 +93,7 @@ cd aether
 cmake -S . -B build -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_CUDA_ARCHITECTURES=120 \
-  -DAETHER_MODELS="qwen4exp;deepseek41" \
+  -DAETHER_MODELS="qwen4exp;inkling2;deepseek41" \
   -DBUILD_TESTING=OFF
 cmake --build build --target aether -j
 python3 -m venv .venv
@@ -108,11 +108,22 @@ The built binary is written to `bin/aether`.
 
 ## Quick Start
 
-### 1. Download `Blackwell-V2.aether`
+### Published `.aether` Models (Prebuilt Out of the Box)
+
+- **Qwen4-35B-A3B (Blackwell-V2):** [`HadrianLabs/Qwen4-35B-A3B-Hadrian-Blackwell-V2-Aether`](https://huggingface.co/HadrianLabs/Qwen4-35B-A3B-Hadrian-Blackwell-V2-Aether) (`31.97 GiB`, mixed `NVFP4 + MXFP8` + fused Block-16 Hadamard + `dflash2`).
+- **Inkling-2-Mini (NVFP4 & Compact):** [`HadrianLabs/Inkling-2-Mini-Hadrian-Aether`](https://huggingface.co/HadrianLabs/Inkling-2-Mini-Hadrian-Aether) (`NVFP4` & `Compact` packs with vision + `dflash2`).
+- **DeepSeek-V4.1 (`deepseek41`):** Adapter precompiled in all release binaries (`v8` per-expert EXL3/STQ-PAIR1, `NVFP4`, `IQ1-IQ3`/`MXFP4`, Engram, vision, and `dspark`).
+
+### 1. Download a Model
 
 ```bash
+# Qwen4-35B-A3B Blackwell-V2
 hf download HadrianLabs/Qwen4-35B-A3B-Hadrian-Blackwell-V2-Aether \
   Hadrian-Qwen4-35B-A3B-Blackwell-V2.aether --local-dir .
+
+# Or Inkling-2-Mini (NVFP4 or Compact)
+hf download HadrianLabs/Inkling-2-Mini-Hadrian-Aether \
+  Hadrian-Inkling-2-Mini-NVFP4.aether --local-dir .
 ```
 
 ### 2. Launch the Server
