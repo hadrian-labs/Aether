@@ -80,26 +80,51 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install CUDA 13.3.1 toolkit
+      - name: Install CUDA 13.3.1 toolkit (NVIDIA redistrib archives)
         shell: pwsh
         run: |
-          $url = "https://developer.download.nvidia.com/compute/cuda/13.3.1/network_installers/cuda_13.3.1_windows_network.exe"
-          Invoke-WebRequest -Uri $url -OutFile "cuda_net.exe"
-          $p = Start-Process -FilePath ".\cuda_net.exe" -ArgumentList "-s", "nvcc_13.3", "cudart_13.3", "cublas_13.3", "cublas_dev_13.3", "cccl_13.3", "crt_13.3" -Wait -PassThru
-          Remove-Item -Force "cuda_net.exe" -ErrorAction SilentlyContinue
-          if ($p.ExitCode -ne 0) {
-            Write-Error "CUDA installer failed with exit code $($p.ExitCode)"
-            exit $p.ExitCode
-          }
-          $cudaRoot = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.3"
-          if (-not (Test-Path "$cudaRoot\bin\x64\nvcc.exe") -and -not (Test-Path "$cudaRoot\bin\nvcc.exe")) {
-            Write-Error "nvcc.exe not found under $cudaRoot"
-            Get-ChildItem "$cudaRoot" -Recurse -Depth 2 -ErrorAction SilentlyContinue
-            exit 1
-          }
+          python -c @"
+          import json, os, shutil, urllib.request, zipfile
+          from pathlib import Path
+
+          base = "https://developer.download.nvidia.com/compute/cuda/redist/"
+          manifest = json.loads(urllib.request.urlopen(base + "redistrib_13.3.1.json", timeout=30).read())
+          pkgs = ["cuda_nvcc", "libnvvm", "cuda_crt", "cuda_cudart", "cccl", "libcublas", "cuda_nvml_dev", "cuda_nvtx"]
+          dest = Path(r"C:\cuda")
+          dest.mkdir(parents=True, exist_ok=True)
+          tmp = Path(r"C:\cuda_tmp")
+          tmp.mkdir(parents=True, exist_ok=True)
+
+          for pkg in pkgs:
+              rel = manifest[pkg]["windows-x86_64"]["relative_path"]
+              zpath = tmp / f"{pkg}.zip"
+              print(f"Downloading {pkg}: {rel}", flush=True)
+              urllib.request.urlretrieve(base + rel, zpath)
+              with zipfile.ZipFile(zpath) as zf:
+                  members = zf.namelist()
+                  top = members[0].split("/")[0] + "/"
+                  for m in members:
+                      if m.endswith("/") or not m.startswith(top):
+                          continue
+                      sub = m[len(top):]
+                      if not sub:
+                          continue
+                      out = dest / sub
+                      out.parent.mkdir(parents=True, exist_ok=True)
+                      with zf.open(m) as src, open(out, "wb") as dst:
+                          shutil.copyfileobj(src, dst)
+              zpath.unlink(missing_ok=True)
+          shutil.rmtree(tmp, ignore_errors=True)
+          print("CUDA 13.3.1 unpacked to", dest)
+          for p in [dest / "bin" / "nvcc.exe", dest / "bin" / "x64" / "nvcc.exe", dest / "nvvm" / "bin" / "cicc.exe"]:
+              print(" ", p, "exists=", p.exists())
+          "@
+          $cudaRoot = "C:\cuda"
           "CUDA_PATH=$cudaRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CUDAToolkit_ROOT=$cudaRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "$cudaRoot\bin\x64" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           "$cudaRoot\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "$cudaRoot\nvvm\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Verify nvcc
         shell: cmd
