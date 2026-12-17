@@ -45,6 +45,7 @@ Measured on **Qwen4-35B-A3B** ([`Hadrian-Qwen4-35B-A3B-Blackwell-V2.aether`](htt
 - **NIAH Multi-Needle (`4K` to `128K` / `134,220` actual tokens, `INT8` KV):** **`100.0%`** (`45/45` needles across `15/15` trials; `128K` cold prefill at **`7,355 tok/s`** and decode at **`216.1 tok/s`**).
 - **Coding, Instruction Following & Tool Use (`1,138` consecutive requests, `0` errors):** **`85.98%`** HumanEval+ (`363.8 tok/s` med), **`76.19%`** MBPP+ (`277.6 tok/s` med), **`78.19%`** prompt-strict / **`82.62%`** prompt-loose IFEval (`n=541`), and **`92.50%`** (`37/40`) JSON Schema & OpenAI Tool-Calling.
 - **Full Model Quality Benchmarks & Raw Ledger:** See the [`Hadrian-Qwen4-35B-A3B-Blackwell-V2-Aether`](https://huggingface.co/HadrianLabs/Qwen4-35B-A3B-Hadrian-Blackwell-V2-Aether) model card and `eval_results.json`.
+- **Blackwell Kernel Roofline & Hardware SASS Counters:** See [docs/kernel-benchmarks.md](docs/kernel-benchmarks.md) (reproducible via `aether-kernel-bench`: `91.9%` GDDR7 peak decode, `+0.60%` fused `H_16 / 4` prefill delta, `0` register spill).
 
 ---
 
