@@ -90,16 +90,15 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                                                      v_.v8_fp4_tok_, n * (int) K};
             aether::kernels::moe::gate_up_tile(ex4, tp4, v_.mixed_, n, v_.xh16_, h16, cs);
             aether::kernels::moe::down_tile(ex4, tp4, h16, dst_buf, cs);
-            {
-                PdlScope ps8(false);   // wait for down_tile(40) to finish reading h16 before MXFP8 reuses it
-                aether::kernels::moe::Experts ex8;
-                ex8.n_expert = (int) g.n_expert; ex8.hidden = (int) f.n_embd; ex8.ff = (int) f.n_ff;
-                ex8.type = 46; ex8.hadamard = 0;
-                const aether::kernels::moe::TilePlan tp8{v_.v8_mx8_ptr_, v_.v8_mx8_start_, v_.v8_mx8_counts_, v_.v8_mx8_dst_,
-                                                         v_.v8_mx8_tok_, n * (int) K};
-                aether::kernels::moe::gate_up_tile(ex8, tp8, v_.mixed_, n, v_.xh16_, h16, cs);
-                aether::kernels::moe::down_tile(ex8, tp8, h16, dst_buf, cs);
-            }
+            // rows_bf16_kernel and mx_gate_up_one both pdl_wait() before writing xh16_/h16,
+            // so down_tile(ex4) finishes reading h16 before MXFP8 reuses it while keeping PDL active.
+            aether::kernels::moe::Experts ex8;
+            ex8.n_expert = (int) g.n_expert; ex8.hidden = (int) f.n_embd; ex8.ff = (int) f.n_ff;
+            ex8.type = 46; ex8.hadamard = 0;
+            const aether::kernels::moe::TilePlan tp8{v_.v8_mx8_ptr_, v_.v8_mx8_start_, v_.v8_mx8_counts_, v_.v8_mx8_dst_,
+                                                     v_.v8_mx8_tok_, n * (int) K};
+            aether::kernels::moe::gate_up_tile(ex8, tp8, v_.mixed_, n, v_.xh16_, h16, cs);
+            aether::kernels::moe::down_tile(ex8, tp8, h16, dst_buf, cs);
             return;
         }
         aether::kernels::moe::Experts ex;

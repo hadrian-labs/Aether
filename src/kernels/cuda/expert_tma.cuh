@@ -127,8 +127,33 @@ __device__ __forceinline__ void consume(uint8_t* smem, uint64_t* full, uint64_t*
                     }
                 } else {
                     const uint8_t* ar = A + (nb * 8 + g) * C::AST + 128 * h + 32 * c;
-                    b[nb][0] = *reinterpret_cast<const uint4*>(ar);
-                    b[nb][1] = *reinterpret_cast<const uint4*>(ar + 16);
+                    uint4 b0 = *reinterpret_cast<const uint4*>(ar);
+                    uint4 b1 = *reinterpret_cast<const uint4*>(ar + 16);
+                    if constexpr (HAD) {
+                        const auto unpk = [](uint32_t w, float& lo, float& hi) {
+                            const float2 f = __half22float2(*reinterpret_cast<const __half2*>(&w));
+                            lo = f.x;
+                            hi = f.y;
+                        };
+                        const auto pk = [](float lo, float hi) {
+                            const __half2 x = __floats2half2_rn(lo, hi);
+                            return *reinterpret_cast<const uint32_t*>(&x);
+                        };
+                        float fv[16];
+                        unpk(b0.x, fv[0], fv[8]);
+                        unpk(b0.y, fv[1], fv[9]);
+                        unpk(b0.z, fv[2], fv[10]);
+                        unpk(b0.w, fv[3], fv[11]);
+                        unpk(b1.x, fv[4], fv[12]);
+                        unpk(b1.y, fv[5], fv[13]);
+                        unpk(b1.z, fv[6], fv[14]);
+                        unpk(b1.w, fv[7], fv[15]);
+                        fwht16_regs(fv);
+                        b0 = make_uint4(pk(fv[0], fv[8]), pk(fv[1], fv[9]), pk(fv[2], fv[10]), pk(fv[3], fv[11]));
+                        b1 = make_uint4(pk(fv[4], fv[12]), pk(fv[5], fv[13]), pk(fv[6], fv[14]), pk(fv[7], fv[15]));
+                    }
+                    b[nb][0] = b0;
+                    b[nb][1] = b1;
                 }
             }
 #pragma unroll
@@ -329,7 +354,7 @@ __global__ void __launch_bounds__(C::NT, 1) gate_up_tma(Plan P, NativeExpertLayo
 
 /// Down on the pipeline: writes rows dst[e] [n_embd] (fp32) of the entries as down_kernel (no finish). A programmatic
 /// dependent of gate/up: the plan and the first item's weights before its wait.
-template<int K, class C>
+template<int K, class C, bool HAD = false>
 __global__ void __launch_bounds__(C::NT, 1) down_tma(Plan P, NativeExpertLayout L, const uint16_t* __restrict__ H,
                                                      float* __restrict__ out) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
@@ -349,7 +374,7 @@ __global__ void __launch_bounds__(C::NT, 1) down_tma(Plan P, NativeExpertLayout 
     int s = 0;
     uint32_t ph = 0;
     for (int item = blockIdx.x;; item += gridDim.x)
-        if (tma::consume_item<false, C>(smem, full, empty, P, L, item % nblk, s, ph, nullptr, out) < 0) break;
+        if (tma::consume_item<false, C, HAD>(smem, full, empty, P, L, item % nblk, s, ph, nullptr, out) < 0) break;
 #else
     (void) P; (void) L; (void) H; (void) out;
     __trap();

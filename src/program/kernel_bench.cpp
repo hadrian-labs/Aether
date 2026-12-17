@@ -2,6 +2,7 @@
 // Exercises Aether's production NVFP4, register-fused Block-16 Walsh-Hadamard, MXFP8, and mixed v8
 // per-expert sub-plan kernels directly on GPU (zero model file required) with L2 cache flushing.
 #include "aether/kernels/moe_ffn.hpp"
+#include "aether/kernels/pdl.hpp"
 #include "aether/prefill/moe_fp4.hpp"
 #include "aether/prefill/moe_mxfp8.hpp"
 
@@ -476,21 +477,231 @@ double time_us(cudaStream_t s, const BenchBufs& B, bool flush_l2, int warmup, in
     return median(samples);
 }
 
+// Exact IEEE-754 binary16 <-> float32 conversion (round-to-nearest-even) for CPU verification.
+float f16_to_f32(uint16_t h) {
+    const uint32_t s = (uint32_t) (h & 0x8000u) << 16;
+    uint32_t e = (h >> 10) & 0x1fu;
+    uint32_t m = h & 0x03ffu;
+    uint32_t out = 0;
+    if (e == 0) {
+        if (m == 0) {
+            out = s;
+        } else {
+            e = 1;
+            while ((m & 0x0400u) == 0) { m <<= 1; --e; }
+            m &= 0x03ffu;
+            out = s | ((e + 112u) << 23) | (m << 13);
+        }
+    } else if (e == 31) {
+        out = s | 0x7f800000u | (m << 13);
+    } else {
+        out = s | ((e + 112u) << 23) | (m << 13);
+    }
+    float f = 0.0f;
+    std::memcpy(&f, &out, 4);
+    return f;
+}
+
+uint16_t f32_to_f16_rn(float f) {
+    uint32_t u = 0;
+    std::memcpy(&u, &f, 4);
+    const uint16_t s = (uint16_t) ((u >> 16) & 0x8000u);
+    const uint32_t exp = (u >> 23) & 0xffu;
+    uint32_t mant = u & 0x007fffffu;
+    if (exp == 255u) return (uint16_t) (s | 0x7c00u | (mant ? 0x0200u : 0u));
+    const int e = (int) exp - 127 + 15;
+    if (e >= 31) return (uint16_t) (s | 0x7c00u);
+    if (e <= 0) {
+        if (e < -10) return s;
+        mant |= 0x00800000u;
+        const int shift = 14 - e;
+        const uint32_t half_bit = 1u << (shift - 1);
+        const uint32_t mask = (1u << shift) - 1u;
+        uint32_t r = mant >> shift;
+        const uint32_t rem = mant & mask;
+        if (rem > half_bit || (rem == half_bit && (r & 1u))) ++r;
+        return (uint16_t) (s | r);
+    }
+    const uint32_t rem = mant & 0x1fffu;
+    uint32_t r = mant >> 13;
+    if (rem > 0x1000u || (rem == 0x1000u && (r & 1u))) {
+        ++r;
+        if (r == 0x0400u) return (uint16_t) (s | ((uint16_t) (e + 1) << 10));
+    }
+    return (uint16_t) (s | ((uint16_t) e << 10) | (uint16_t) r);
+}
+
+void fwht16_cpu(float (&v)[16]) {
+    for (int step = 1; step < 16; step <<= 1) {
+        for (int i = 0; i < 16; i += 2 * step) {
+            for (int j = 0; j < step; ++j) {
+                const float a = v[i + j], b = v[i + j + step];
+                v[i + j] = a + b;
+                v[i + j + step] = a - b;
+            }
+        }
+    }
+    for (int i = 0; i < 16; ++i) v[i] *= 0.25f;
+}
+
+bool run_verify(const BenchBufs& B, float mx8_frac, cudaStream_t stream) {
+    bool all_ok = true;
+    // 1. Verify warp-parallel split_tile_plan against CPU reference across T=1,4,8,12,64
+    const int test_ts[] = {1, 4, 8, 12, 64};
+    for (int T : test_ts) {
+        DecodeSetup D;
+        D.init(T, B, mx8_frac);
+        aether::kernels::moe::TilePlan pmix{D.d_ptr_mix, D.d_start, D.d_ng, D.d_dst, D.d_tok, D.pairs};
+        aether::kernels::moe::SplitPlanOut sf{D.d_sf_ptr, D.d_sf_start, D.d_sf_cnt, D.d_sf_dst, D.d_sf_tok};
+        aether::kernels::moe::SplitPlanOut sm{D.d_sm_ptr, D.d_sm_start, D.d_sm_cnt, D.d_sm_dst, D.d_sm_tok};
+        aether::kernels::moe::split_tile_plan(pmix, D.d_ids, D.d_is_mx8, kExperts, sf, sm, stream);
+        ck(cudaStreamSynchronize(stream), "verify split sync");
+
+        // Pull inputs to CPU & compute exact serial reference
+        std::vector<unsigned long long> in_ptr(D.unique_experts);
+        std::vector<int32_t> in_start(D.unique_experts + 1), in_dst(D.pairs), in_tok(D.pairs), ids(D.pairs);
+        std::vector<uint8_t> is_mx8(kExperts);
+        ck(cudaMemcpy(in_ptr.data(), D.d_ptr_mix, in_ptr.size() * sizeof(unsigned long long), cudaMemcpyDeviceToHost), "cp ptr");
+        ck(cudaMemcpy(in_start.data(), D.d_start, in_start.size() * sizeof(int32_t), cudaMemcpyDeviceToHost), "cp start");
+        ck(cudaMemcpy(in_dst.data(), D.d_dst, in_dst.size() * sizeof(int32_t), cudaMemcpyDeviceToHost), "cp dst");
+        ck(cudaMemcpy(in_tok.data(), D.d_tok, in_tok.size() * sizeof(int32_t), cudaMemcpyDeviceToHost), "cp tok");
+        ck(cudaMemcpy(ids.data(), D.d_ids, ids.size() * sizeof(int32_t), cudaMemcpyDeviceToHost), "cp ids");
+        ck(cudaMemcpy(is_mx8.data(), D.d_is_mx8, is_mx8.size(), cudaMemcpyDeviceToHost), "cp mx8");
+
+        std::vector<unsigned long long> ref_fp4_ptr, ref_mx8_ptr;
+        std::vector<int32_t> ref_fp4_start, ref_mx8_start, ref_fp4_dst, ref_mx8_dst, ref_fp4_tok, ref_mx8_tok;
+        for (int g = 0; g < D.unique_experts; ++g) {
+            const int i0 = in_start[g], i1 = in_start[g + 1];
+            if (i1 <= i0) continue;
+            const int eid = ids[in_dst[i0]];
+            const bool is_m = (eid >= 0 && eid < kExperts && is_mx8[eid] != 0);
+            if (is_m) {
+                ref_mx8_ptr.push_back(in_ptr[g]);
+                ref_mx8_start.push_back((int32_t) ref_mx8_dst.size());
+                for (int i = i0; i < i1; ++i) { ref_mx8_dst.push_back(in_dst[i]); ref_mx8_tok.push_back(in_tok[i]); }
+            } else {
+                ref_fp4_ptr.push_back(in_ptr[g]);
+                ref_fp4_start.push_back((int32_t) ref_fp4_dst.size());
+                for (int i = i0; i < i1; ++i) { ref_fp4_dst.push_back(in_dst[i]); ref_fp4_tok.push_back(in_tok[i]); }
+            }
+        }
+        ref_fp4_start.push_back((int32_t) ref_fp4_dst.size());
+        ref_mx8_start.push_back((int32_t) ref_mx8_dst.size());
+
+        auto check_side = [&](const char* tag, const aether::kernels::moe::SplitPlanOut& out,
+                              const std::vector<unsigned long long>& rptr, const std::vector<int32_t>& rstart,
+                              const std::vector<int32_t>& rdst, const std::vector<int32_t>& rtok) {
+            int32_t cnt = -1;
+            ck(cudaMemcpy(&cnt, out.counts, sizeof(int32_t), cudaMemcpyDeviceToHost), "cp cnt");
+            if (cnt != (int32_t) rptr.size()) {
+                std::printf("FAIL split T=%d %s count: got %d expected %zu\n", T, tag, cnt, rptr.size());
+                all_ok = false;
+                return;
+            }
+            std::vector<unsigned long long> gptr(cnt);
+            std::vector<int32_t> gstart(cnt + 1), gdst(rdst.size()), gtok(rtok.size());
+            if (cnt > 0) ck(cudaMemcpy(gptr.data(), out.ptr, cnt * sizeof(unsigned long long), cudaMemcpyDeviceToHost), "gptr");
+            ck(cudaMemcpy(gstart.data(), out.start, (cnt + 1) * sizeof(int32_t), cudaMemcpyDeviceToHost), "gstart");
+            if (!rdst.empty()) {
+                ck(cudaMemcpy(gdst.data(), out.dst, rdst.size() * sizeof(int32_t), cudaMemcpyDeviceToHost), "gdst");
+                ck(cudaMemcpy(gtok.data(), out.tok, rtok.size() * sizeof(int32_t), cudaMemcpyDeviceToHost), "gtok");
+            }
+            if (gptr != rptr || gstart != rstart || gdst != rdst || gtok != rtok) {
+                std::printf("FAIL split T=%d %s payload mismatch!\n", T, tag);
+                all_ok = false;
+            }
+        };
+        check_side("fp4", sf, ref_fp4_ptr, ref_fp4_start, ref_fp4_dst, ref_fp4_tok);
+        check_side("mx8", sm, ref_mx8_ptr, ref_mx8_start, ref_mx8_dst, ref_mx8_tok);
+        D.free_all();
+    }
+
+    // 2. Verify fused down_tma<Down, HAD=true> bit-exactness against CPU H_16/4 + down_tma<Down, HAD=false>
+    for (int T : {1, 4, 8, 12}) {
+        DecodeSetup D;
+        D.init(T, B, mx8_frac);
+        aether::kernels::moe::Experts e_fp4{B.d_fp4_blobs, B.fp4_blob_bytes, kExperts, kHidden, kFf, 40, 0};
+        aether::kernels::moe::Experts e_had{B.d_fp4_blobs, B.fp4_blob_bytes, kExperts, kHidden, kFf, 40, 16};
+        aether::kernels::moe::TilePlan pf{D.d_ptr_fp4, D.d_start, D.d_ng, D.d_dst, D.d_tok, D.pairs};
+
+        aether::kernels::moe::gate_up_tile(e_had, pf, D.d_x, D.T, D.d_xh, D.d_h, stream);
+        aether::kernels::moe::down_tile(e_had, pf, D.d_h, D.d_y, stream);
+        ck(cudaStreamSynchronize(stream), "verify fused down sync");
+
+        const size_t n_y = (size_t) D.pairs * kHidden;
+        std::vector<uint32_t> y_fused(n_y), y_ref(n_y);
+        ck(cudaMemcpy(y_fused.data(), D.d_y, n_y * sizeof(uint32_t), cudaMemcpyDeviceToHost), "cp y_fused");
+
+        // Transform H on CPU identically to h_pair_had16_kernel, upload, run down_tile(HAD=false)
+        std::vector<uint16_t> h_buf((size_t) D.pairs * kFf);
+        ck(cudaMemcpy(h_buf.data(), D.d_h, h_buf.size() * sizeof(uint16_t), cudaMemcpyDeviceToHost), "cp h");
+        const size_t n_groups = (size_t) D.pairs * (kFf / 16);
+        for (size_t g = 0; g < n_groups; ++g) {
+            uint16_t* p = h_buf.data() + g * 16;
+            float v[16];
+            for (int j = 0; j < 8; ++j) {
+                v[j] = f16_to_f32(p[2 * j]);
+                v[j + 8] = f16_to_f32(p[2 * j + 1]);
+            }
+            fwht16_cpu(v);
+            for (int j = 0; j < 8; ++j) {
+                p[2 * j] = f32_to_f16_rn(v[j]);
+                p[2 * j + 1] = f32_to_f16_rn(v[j + 8]);
+            }
+        }
+        ck(cudaMemcpy(D.d_h, h_buf.data(), h_buf.size() * sizeof(uint16_t), cudaMemcpyHostToDevice), "cp h_ref");
+        ck(cudaMemset(D.d_y, 0, n_y * sizeof(uint32_t)), "zero y");
+        aether::kernels::moe::down_tile(e_fp4, pf, D.d_h, D.d_y, stream);
+        ck(cudaStreamSynchronize(stream), "verify ref down sync");
+        ck(cudaMemcpy(y_ref.data(), D.d_y, n_y * sizeof(uint32_t), cudaMemcpyDeviceToHost), "cp y_ref");
+
+        size_t bit_mismatches = 0;
+        float max_diff = 0.0f;
+        for (size_t i = 0; i < n_y; ++i) {
+            if (y_fused[i] != y_ref[i]) {
+                ++bit_mismatches;
+                float a = 0.0f, b = 0.0f;
+                std::memcpy(&a, &y_fused[i], 4);
+                std::memcpy(&b, &y_ref[i], 4);
+                max_diff = std::max(max_diff, std::fabs(a - b));
+            }
+        }
+        if (bit_mismatches > 0) {
+            std::printf("FAIL fused down_tma T=%d: %zu / %zu bit mismatches (max_diff=%.3e)\n",
+                        T, bit_mismatches, n_y, max_diff);
+            all_ok = false;
+        }
+        D.free_all();
+    }
+    if (all_ok) {
+        std::printf("VERIFY PASS: split_tile_plan (T=1,4,8,12,64) and fused down_tma<HAD=true> (T=1,4,8,12) are 100%% bit-exact!\n");
+    }
+    return all_ok;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     int gpu = 0;
     int iters = 30;
+    int ncu_t = 0;
     float mx8_frac = 0.20f;
     std::string ncu_case;
     bool json_out = false;
+    bool verify_only = false;
+    bool use_pdl = false;
+    bool breakdown = false;
 
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--gpu") == 0 && i + 1 < argc) gpu = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--iters") == 0 && i + 1 < argc) iters = std::atoi(argv[++i]);
+        else if (std::strcmp(argv[i], "--T") == 0 && i + 1 < argc) ncu_t = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--mx8-frac") == 0 && i + 1 < argc) mx8_frac = std::strtof(argv[++i], nullptr);
         else if (std::strcmp(argv[i], "--ncu") == 0 && i + 1 < argc) ncu_case = argv[++i];
         else if (std::strcmp(argv[i], "--json") == 0) json_out = true;
+        else if (std::strcmp(argv[i], "--verify") == 0) verify_only = true;
+        else if (std::strcmp(argv[i], "--pdl") == 0) use_pdl = true;
+        else if (std::strcmp(argv[i], "--breakdown") == 0) breakdown = true;
     }
 
     ck(cudaSetDevice(gpu), "cudaSetDevice");
@@ -507,11 +718,83 @@ int main(int argc, char** argv) {
     B.alloc();
     aether::prefill::fp4::warm();
 
+    if (verify_only) {
+        const bool ok = run_verify(B, mx8_frac, stream);
+        B.free_all();
+        cudaStreamDestroy(stream);
+        return ok ? 0 : 1;
+    }
+
+    if (breakdown) {
+        auto time_graph = [&](bool flush_l2, auto fn) -> double {
+            cudaGraph_t g = nullptr;
+            cudaGraphExec_t ge = nullptr;
+            ck(cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal), "begin cap");
+            fn();
+            ck(cudaStreamEndCapture(stream, &g), "end cap");
+            ck(cudaGraphInstantiate(&ge, g, nullptr, nullptr, 0), "inst");
+            const double us = time_us(stream, B, flush_l2, 5, iters, [&]() {
+                ck(cudaGraphLaunch(ge, stream), "glaunch");
+            });
+            cudaGraphExecDestroy(ge);
+            cudaGraphDestroy(g);
+            return us;
+        };
+        std::printf("=== Mixed v8 Decode Breakdown (Plain vs CUDA Graph + PDL, Cold DRAM) ===\n");
+        for (int T : {1, 4, 8, 12}) {
+            DecodeSetup D;
+            D.init(T, B, mx8_frac);
+            aether::kernels::moe::Experts e_had{B.d_fp4_blobs, B.fp4_blob_bytes, kExperts, kHidden, kFf, 40, 16};
+            aether::kernels::moe::Experts e_mx8{B.d_mx8_blobs, B.mx8_blob_bytes, kExperts, kHidden, kFf, 46, 0};
+            aether::kernels::moe::TilePlan pmix{D.d_ptr_mix, D.d_start, D.d_ng, D.d_dst, D.d_tok, D.pairs};
+            aether::kernels::moe::SplitPlanOut sf{D.d_sf_ptr, D.d_sf_start, D.d_sf_cnt, D.d_sf_dst, D.d_sf_tok};
+            aether::kernels::moe::SplitPlanOut sm{D.d_sm_ptr, D.d_sm_start, D.d_sm_cnt, D.d_sm_dst, D.d_sm_tok};
+            aether::kernels::moe::TilePlan p_sf{D.d_sf_ptr, D.d_sf_start, D.d_sf_cnt, D.d_sf_dst, D.d_sf_tok, D.pairs};
+            aether::kernels::moe::TilePlan p_sm{D.d_sm_ptr, D.d_sm_start, D.d_sm_cnt, D.d_sm_dst, D.d_sm_tok, D.pairs};
+            aether::kernels::moe::split_tile_plan(pmix, D.d_ids, D.d_is_mx8, kExperts, sf, sm, stream);
+            ck(cudaStreamSynchronize(stream), "prep");
+
+            const double us_split_g = time_graph(false, [&]() {
+                for (int r = 0; r < 20; ++r)
+                    aether::kernels::moe::split_tile_plan(pmix, D.d_ids, D.d_is_mx8, kExperts, sf, sm, stream);
+            }) / 20.0;
+            const double us_fp4_sub = time_graph(true, [&]() {
+                aether::kernels::PdlScope ps(true, true);
+                aether::kernels::moe::gate_up_tile(e_had, p_sf, D.d_x, D.T, D.d_xh, D.d_h, stream);
+                aether::kernels::moe::down_tile(e_had, p_sf, D.d_h, D.d_y, stream);
+            });
+            const double us_mx8_sub = time_graph(true, [&]() {
+                aether::kernels::PdlScope ps(true, true);
+                aether::kernels::moe::gate_up_tile(e_mx8, p_sm, D.d_x, D.T, D.d_xh, D.d_h, stream);
+                aether::kernels::moe::down_tile(e_mx8, p_sm, D.d_h, D.d_y, stream);
+            });
+            const double us_mix_g = time_graph(true, [&]() {
+                aether::kernels::PdlScope ps(true, true);
+                aether::kernels::moe::split_tile_plan(pmix, D.d_ids, D.d_is_mx8, kExperts, sf, sm, stream);
+                aether::kernels::moe::gate_up_tile(e_had, p_sf, D.d_x, D.T, D.d_xh, D.d_h, stream);
+                aether::kernels::moe::down_tile(e_had, p_sf, D.d_h, D.d_y, stream);
+                aether::kernels::moe::gate_up_tile(e_mx8, p_sm, D.d_x, D.T, D.d_xh, D.d_h, stream);
+                aether::kernels::moe::down_tile(e_mx8, p_sm, D.d_h, D.d_y, stream);
+            });
+            const double act_bytes = (double) T * kHidden * 4.0 + (double) D.pairs * kHidden * 4.0;
+            const double b_mix = (double) D.unique_fp4 * (double) B.fp4_blob_bytes +
+                                 (double) D.unique_mx8 * (double) B.mx8_blob_bytes + act_bytes;
+            const double bw_g = (b_mix / 1e9) / (us_mix_g / 1e6);
+            std::printf("T=%-2d (fp4=%2d, mx8=%2d): split_graph=%.2f us | fp4_sub=%.1f us | mx8_sub=%.1f us | full_mix_graph=%.1f us (%.1f GB/s, %.1f%% peak)\n",
+                        T, D.unique_fp4, D.unique_mx8, us_split_g, us_fp4_sub, us_mx8_sub, us_mix_g, bw_g, 100.0 * bw_g / peak_bw_gbs);
+            D.free_all();
+        }
+        B.free_all();
+        cudaStreamDestroy(stream);
+        return 0;
+    }
+
     // Optional single-shot mode for Nsight Compute (ncu)
     if (!ncu_case.empty()) {
+        aether::kernels::PdlScope ps(use_pdl);
         if (ncu_case.rfind("decode_", 0) == 0) {
             DecodeSetup D;
-            D.init(8, B, mx8_frac);
+            D.init(ncu_t > 0 ? ncu_t : 12, B, mx8_frac);
             aether::kernels::moe::Experts e_fp4{B.d_fp4_blobs, B.fp4_blob_bytes, kExperts, kHidden, kFf, 40, 0};
             aether::kernels::moe::Experts e_had{B.d_fp4_blobs, B.fp4_blob_bytes, kExperts, kHidden, kFf, 40, 16};
             aether::kernels::moe::Experts e_mx8{B.d_mx8_blobs, B.mx8_blob_bytes, kExperts, kHidden, kFf, 46, 0};
@@ -544,7 +827,7 @@ int main(int argc, char** argv) {
             D.free_all();
         } else {
             PrefillSetup P;
-            P.init(2048, B, mx8_frac, stream);
+            P.init(ncu_t > 0 ? ncu_t : 4096, B, mx8_frac, stream);
             B.flush_l2(stream);
             if (ncu_case == "prefill_quant_base") {
                 aether::prefill::fp4::quantize_tokens(P.d_x, P.T, kHidden, kHidden, P.d_a4x, P.d_gsx, stream, false, false);
@@ -614,14 +897,17 @@ int main(int argc, char** argv) {
                              (double) D.unique_mx8 * (double) B.mx8_blob_bytes + act_bytes;
 
         const double us_fp4 = time_us(stream, B, true, 5, iters, [&]() {
+            aether::kernels::PdlScope ps(use_pdl, true);
             aether::kernels::moe::gate_up_tile(e_fp4, pf, D.d_x, D.T, D.d_xh, D.d_h, stream);
             aether::kernels::moe::down_tile(e_fp4, pf, D.d_h, D.d_y, stream);
         });
         const double us_had = time_us(stream, B, true, 5, iters, [&]() {
+            aether::kernels::PdlScope ps(use_pdl, true);
             aether::kernels::moe::gate_up_tile(e_had, pf, D.d_x, D.T, D.d_xh, D.d_h, stream);
             aether::kernels::moe::down_tile(e_had, pf, D.d_h, D.d_y, stream);
         });
         const double us_mx8 = time_us(stream, B, true, 5, iters, [&]() {
+            aether::kernels::PdlScope ps(use_pdl, true);
             aether::kernels::moe::gate_up_tile(e_mx8, pm, D.d_x, D.T, D.d_xh, D.d_h, stream);
             aether::kernels::moe::down_tile(e_mx8, pm, D.d_h, D.d_y, stream);
         });
@@ -629,6 +915,7 @@ int main(int argc, char** argv) {
             aether::kernels::moe::split_tile_plan(pmix, D.d_ids, D.d_is_mx8, kExperts, sf, sm, stream);
         });
         const double us_mix = time_us(stream, B, true, 5, iters, [&]() {
+            aether::kernels::PdlScope ps(use_pdl, true);
             aether::kernels::moe::split_tile_plan(pmix, D.d_ids, D.d_is_mx8, kExperts, sf, sm, stream);
             aether::kernels::moe::gate_up_tile(e_had, p_sf, D.d_x, D.T, D.d_xh, D.d_h, stream);
             aether::kernels::moe::down_tile(e_had, p_sf, D.d_h, D.d_y, stream);

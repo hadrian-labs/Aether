@@ -84,7 +84,7 @@ __global__ void h_pair_had16_kernel(uint32_t* __restrict__ h_pairs, int groups) 
     }
 }
 
-// split a per-layer TilePlan into NVFP4 and MXFP8 sub-plans (1 block, < 2 us).
+// split a per-layer TilePlan into NVFP4 and MXFP8 sub-plans (256-thread block, warp-parallel prefix sum + scatter).
 __global__ void split_tile_plan_kernel(const unsigned long long* __restrict__ in_ptr,
                                        const int32_t* __restrict__ in_start,
                                        const int32_t* __restrict__ in_ng,
@@ -95,39 +95,131 @@ __global__ void split_tile_plan_kernel(const unsigned long long* __restrict__ in
                                        SplitPlanOut fp4, SplitPlanOut mx8) {
     pdl_wait();
     pdl_launch_dependents();
-    if (threadIdx.x != 0 || blockIdx.x != 0) return;
+    if (blockIdx.x != 0) return;
+    const int tid = (int) threadIdx.x;
+    const int warp = tid >> 5;
+    const int lane = tid & 31;
     const int ng = *in_ng;
-    int g0 = 0, e0 = 0, g1 = 0, e1 = 0;
-    for (int g = 0; g < ng; ++g) {
-        const int i0 = in_start[g], i1 = in_start[g + 1];
-        if (i1 <= i0) continue;
-        const int d0 = in_dst[i0];
-        const int eid = ids[d0];
-        const bool is_m = (eid >= 0 && eid < n_expert && is_mx8[eid] != 0);
-        if (is_m) {
-            mx8.ptr[g1] = in_ptr[g];
-            mx8.start[g1] = e1;
-            for (int i = i0; i < i1; ++i) {
-                mx8.dst[e1] = in_dst[i];
-                mx8.tok[e1] = in_tok[i];
-                ++e1;
+
+    __shared__ int ws_g0[8], ws_e0[8], ws_g1[8], ws_e1[8];
+    __shared__ int ws_tot[4];
+
+    int base_g0 = 0, base_e0 = 0, base_g1 = 0, base_e1 = 0;
+
+    for (int gbase = 0; gbase < ng; gbase += 256) {
+        const int g = gbase + tid;
+        int i0 = 0, len = 0;
+        bool is_m = false;
+        unsigned long long ptr_val = 0ull;
+        if (g < ng) {
+            i0 = in_start[g];
+            const int i1 = in_start[g + 1];
+            if (i1 > i0) {
+                len = i1 - i0;
+                const int d0 = in_dst[i0];
+                const int eid = ids[d0];
+                is_m = (eid >= 0 && eid < n_expert && is_mx8[eid] != 0);
+                ptr_val = in_ptr[g];
             }
-            ++g1;
-        } else {
-            fp4.ptr[g0] = in_ptr[g];
-            fp4.start[g0] = e0;
-            for (int i = i0; i < i1; ++i) {
-                fp4.dst[e0] = in_dst[i];
-                fp4.tok[e0] = in_tok[i];
-                ++e0;
-            }
-            ++g0;
         }
+
+        const int dg0 = (!is_m && len > 0) ? 1 : 0;
+        const int de0 = (!is_m) ? len : 0;
+        const int dg1 = (is_m && len > 0) ? 1 : 0;
+        const int de1 = (is_m) ? len : 0;
+
+        int sg0 = dg0, se0 = de0, sg1 = dg1, se1 = de1;
+#pragma unroll
+        for (int off = 1; off < 32; off <<= 1) {
+            const int ng0 = __shfl_up_sync(0xffffffffu, sg0, off);
+            const int ne0 = __shfl_up_sync(0xffffffffu, se0, off);
+            const int ng1 = __shfl_up_sync(0xffffffffu, sg1, off);
+            const int ne1 = __shfl_up_sync(0xffffffffu, se1, off);
+            if (lane >= off) {
+                sg0 += ng0;
+                se0 += ne0;
+                sg1 += ng1;
+                se1 += ne1;
+            }
+        }
+
+        if (lane == 31) {
+            ws_g0[warp] = sg0;
+            ws_e0[warp] = se0;
+            ws_g1[warp] = sg1;
+            ws_e1[warp] = se1;
+        }
+        __syncthreads();
+
+        if (warp == 0) {
+            int wg0 = (lane < 8) ? ws_g0[lane] : 0;
+            int we0 = (lane < 8) ? ws_e0[lane] : 0;
+            int wg1 = (lane < 8) ? ws_g1[lane] : 0;
+            int we1 = (lane < 8) ? ws_e1[lane] : 0;
+            const int orig_g0 = wg0, orig_e0 = we0, orig_g1 = wg1, orig_e1 = we1;
+#pragma unroll
+            for (int off = 1; off < 8; off <<= 1) {
+                const int pg0 = __shfl_up_sync(0xffffffffu, wg0, off);
+                const int pe0 = __shfl_up_sync(0xffffffffu, we0, off);
+                const int pg1 = __shfl_up_sync(0xffffffffu, wg1, off);
+                const int pe1 = __shfl_up_sync(0xffffffffu, we1, off);
+                if (lane >= off) {
+                    wg0 += pg0;
+                    we0 += pe0;
+                    wg1 += pg1;
+                    we1 += pe1;
+                }
+            }
+            if (lane < 8) {
+                ws_g0[lane] = wg0 - orig_g0;
+                ws_e0[lane] = we0 - orig_e0;
+                ws_g1[lane] = wg1 - orig_g1;
+                ws_e1[lane] = we1 - orig_e1;
+            }
+            if (lane == 7) {
+                ws_tot[0] = wg0;
+                ws_tot[1] = we0;
+                ws_tot[2] = wg1;
+                ws_tot[3] = we1;
+            }
+        }
+        __syncthreads();
+
+        if (len > 0) {
+            if (is_m) {
+                const int og1 = base_g1 + ws_g1[warp] + (sg1 - dg1);
+                const int oe1 = base_e1 + ws_e1[warp] + (se1 - de1);
+                mx8.ptr[og1] = ptr_val;
+                mx8.start[og1] = oe1;
+                for (int k = 0; k < len; ++k) {
+                    mx8.dst[oe1 + k] = in_dst[i0 + k];
+                    mx8.tok[oe1 + k] = in_tok[i0 + k];
+                }
+            } else {
+                const int og0 = base_g0 + ws_g0[warp] + (sg0 - dg0);
+                const int oe0 = base_e0 + ws_e0[warp] + (se0 - de0);
+                fp4.ptr[og0] = ptr_val;
+                fp4.start[og0] = oe0;
+                for (int k = 0; k < len; ++k) {
+                    fp4.dst[oe0 + k] = in_dst[i0 + k];
+                    fp4.tok[oe0 + k] = in_tok[i0 + k];
+                }
+            }
+        }
+
+        base_g0 += ws_tot[0];
+        base_e0 += ws_tot[1];
+        base_g1 += ws_tot[2];
+        base_e1 += ws_tot[3];
+        if (gbase + 256 < ng) __syncthreads();
     }
-    fp4.start[g0] = e0;
-    fp4.counts[0] = g0;
-    mx8.start[g1] = e1;
-    mx8.counts[0] = g1;
+
+    if (tid == 0) {
+        fp4.start[base_g0] = base_e0;
+        fp4.counts[0] = base_g0;
+        mx8.start[base_g1] = base_e1;
+        mx8.counts[0] = base_g1;
+    }
 }
 
 // the same pairs as one bf16 word (the MXFP8 products' activations)
@@ -301,11 +393,11 @@ void gate_up_tile(const Experts& e, const TilePlan& p, const float* x, int rows,
 }
 
 namespace {
-template<class C>
+template<class C, bool HAD = false>
 void down_one(const Experts& e, const TilePlan& p, const uint16_t* h, float* y, cudaStream_t s) {
-    auto* kern = xt::down_tma<kFf, C>;
+    auto* kern = xt::down_tma<kFf, C, HAD>;
     const int items = xt::max_tiles(p.pairs, e.n_expert, C::TT) * (kHidden / C::ROWS);
-    launch_pdl(kern, dim3((unsigned) grid_of<C>((const void*) kern, items)), dim3(C::NT), (size_t) C::SMEM, s, plan_of(p),
+    launch_pdl(kern, dim3((unsigned) grid_of<C, HAD>((const void*) kern, items)), dim3(C::NT), (size_t) C::SMEM, s, plan_of(p),
                layout_of(e), h, y);
 }
 }  // namespace
@@ -313,8 +405,8 @@ void down_one(const Experts& e, const TilePlan& p, const uint16_t* h, float* y, 
 void down_tile(const Experts& e, const TilePlan& p, const uint16_t* h, float* y, void* stream) {
     if (p.pairs <= 0) return;
     check_shape(e, p, "moe down_tile");
+    const cudaStream_t s = (cudaStream_t) stream;
     if (e.type == xt::kMxfp8) {
-        const cudaStream_t s = (cudaStream_t) stream;
         if (p.pairs < kMxNarrow) mx_down_one<MxNarrow<kFf>>(e, p, h, y, s);
         else if (p.pairs < kMxMid) mx_down_one<MxSmall<kFf>>(e, p, h, y, s);
         else if (p.pairs < kMxWide) mx_down_one<MxMid<kFf>>(e, p, h, y, s);
@@ -322,20 +414,25 @@ void down_tile(const Experts& e, const TilePlan& p, const uint16_t* h, float* y,
         check("moe down_tile");
         return;
     }
-    if (e.hadamard == 16) {
-        const int groups = p.pairs * (kFf / 16);
-        launch_pdl(h_pair_had16_kernel, dim3((unsigned) ((groups + 255) / 256)), dim3(256), 0, (cudaStream_t) stream,
-                   reinterpret_cast<uint32_t*>(const_cast<uint16_t*>(h)), groups);
+    const bool had16 = (e.hadamard == 16);
+    if (p.pairs < kWideDown) {
+        if (had16) down_one<Down, true>(e, p, h, y, s);
+        else down_one<Down, false>(e, p, h, y, s);
+    } else {
+        if (had16) {
+            const int groups = p.pairs * (kFf / 16);
+            launch_pdl(h_pair_had16_kernel, dim3((unsigned) ((groups + 255) / 256)), dim3(256), 0, s,
+                       reinterpret_cast<uint32_t*>(const_cast<uint16_t*>(h)), groups);
+        }
+        down_one<DownWide, false>(e, p, h, y, s);
     }
-    if (p.pairs < kWideDown) down_one<Down>(e, p, h, y, (cudaStream_t) stream);
-    else down_one<DownWide>(e, p, h, y, (cudaStream_t) stream);
     check("moe down_tile");
 }
 
 void split_tile_plan(const TilePlan& in, const int32_t* ids, const uint8_t* is_mx8, int n_expert,
                      const SplitPlanOut& fp4_out, const SplitPlanOut& mx8_out, void* stream) {
     if (in.pairs <= 0) return;
-    launch_pdl(split_tile_plan_kernel, dim3(1), dim3(1), 0, (cudaStream_t) stream, in.ptr, in.start, in.n_groups, in.dst,
+    launch_pdl(split_tile_plan_kernel, dim3(1), dim3(256), 0, (cudaStream_t) stream, in.ptr, in.start, in.n_groups, in.dst,
                in.tok, ids, is_mx8, n_expert, fp4_out, mx8_out);
     check("moe split_tile_plan");
 }
