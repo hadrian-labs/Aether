@@ -1,0 +1,156 @@
+name: Build & Release (CUDA 13.3)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-x86_64:
+    name: Linux x86_64 (CUDA 13.3)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build tools & CUDA 13.3 toolkit
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends wget gnupg ninja-build cmake ca-certificates
+          wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          sudo dpkg -i cuda-keyring_1.1-1_all.deb
+          rm -f cuda-keyring_1.1-1_all.deb
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cuda-minimal-build-13-3 libcublas-dev-13-3
+          echo "/usr/local/cuda-13.3/bin" >> "$GITHUB_PATH"
+          echo "CUDA_PATH=/usr/local/cuda-13.3" >> "$GITHUB_ENV"
+
+      - name: Verify nvcc
+        run: nvcc --version
+
+      - name: Configure & Build Aether (sm_120)
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CUDA_ARCHITECTURES=120 \
+            -DAETHER_MODELS="qwen4exp;deepseek41" \
+            -DBUILD_TESTING=OFF
+          cmake --build build --target aether -j
+
+      - name: Smoke-test binary
+        run: |
+          LD_LIBRARY_PATH="/usr/local/cuda-13.3/lib64:${LD_LIBRARY_PATH:-}" ./bin/aether --version
+          LD_LIBRARY_PATH="/usr/local/cuda-13.3/lib64:${LD_LIBRARY_PATH:-}" ./bin/aether --list-flags | head -n 10
+
+      - name: Package Linux release archive
+        shell: bash
+        run: |
+          VER="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then
+            VER="dev-${GITHUB_SHA::7}"
+          fi
+          STAGE="dist/aether-${VER}-linux-x86_64-cuda13"
+          mkdir -p "${STAGE}/bin" "${STAGE}/data"
+          cp bin/aether "${STAGE}/bin/aether"
+          chmod +x "${STAGE}/bin/aether"
+          cp -r serve docs "${STAGE}/"
+          cp -r data/profiles "${STAGE}/data/"
+          cp requirements.txt README.md LICENSE THIRD_PARTY_LICENSES "${STAGE}/"
+          mkdir -p release-assets
+          tar -C dist -czf "release-assets/aether-${VER}-linux-x86_64-cuda13.tar.gz" "aether-${VER}-linux-x86_64-cuda13"
+          ls -lh release-assets/
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aether-linux-x86_64-cuda13
+          path: release-assets/*.tar.gz
+          retention-days: 14
+
+  windows-x64:
+    name: Windows x64 (CUDA 13.3)
+    runs-on: windows-2022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install CUDA 13.3.1 toolkit
+        uses: Jimver/cuda-toolkit@v0.2.36
+        with:
+          cuda: "13.3.1"
+          method: "network"
+          sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "cccl"]'
+
+      - name: Build Aether (sm_120)
+        shell: cmd
+        run: build.bat
+
+      - name: Package Windows release archive
+        shell: pwsh
+        run: |
+          $ver = $env:GITHUB_REF_NAME
+          if ($env:GITHUB_REF_TYPE -ne "tag") {
+            $ver = "dev-" + $env:GITHUB_SHA.Substring(0, 7)
+          }
+          $stage = "dist\aether-$ver-win64-cuda13"
+          New-Item -ItemType Directory -Force -Path "$stage\bin", "$stage\data", "release-assets" | Out-Null
+          Copy-Item "bin\aether.exe" "$stage\bin\aether.exe"
+          Copy-Item -Recurse "serve" "$stage\serve"
+          Copy-Item -Recurse "docs" "$stage\docs"
+          Copy-Item -Recurse "data\profiles" "$stage\data\profiles"
+          Copy-Item "requirements.txt", "README.md", "LICENSE", "THIRD_PARTY_LICENSES" "$stage\"
+          Compress-Archive -Path "$stage" -DestinationPath "release-assets\aether-$ver-win64-cuda13.zip" -CompressionLevel Optimal
+          Get-ChildItem release-assets
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aether-win64-cuda13
+          path: release-assets/*.zip
+          retention-days: 14
+
+  publish-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux-x86_64, windows-x64]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: artifacts
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
+          body: |
+            ## Hadrian Aether `${{ github.ref_name }}` (Blackwell `sm_120`)
+
+            Prebuilt binaries compiled with **CUDA 13.3** (`qwen4exp;deepseek41`, `sm_120`).
+
+            ### Quick Start (Prebuilt Archive)
+            1. Extract the archive and keep `bin/aether` (or `bin\aether.exe`) inside the extracted folder.
+            2. Create a local Python 3.12+ environment inside that folder:
+               - **Windows:** `python -m venv .venv` then `.venv\Scripts\pip install -r requirements.txt`
+               - **Linux:** `python3 -m venv .venv` then `.venv/bin/pip install -r requirements.txt`
+            3. Ensure **CUDA 13.x cuBLAS runtime** (`cublas64_13.dll` / `libcublas.so.13`) is available (via CUDA Toolkit 13.x on `PATH` / `LD_LIBRARY_PATH`, or `nvidia-cublas`).
+            4. Download [`Hadrian-Qwen4-35B-A3B-Blackwell-V2.aether`](https://huggingface.co/HadrianLabs/Qwen4-35B-A3B-Hadrian-Blackwell-V2-Aether) and launch with `bin/aether serve` (see `README.md`).
+
+            Verify integrity against `SHA256SUMS.txt`.

@@ -36,7 +36,7 @@ namespace aether::core {
 
 namespace {
 
-constexpr char kMagic[8] = {'B', 'A', 'S', 'A', 'L', 'T', 'C', 'V'};
+constexpr char kMagic[8] = {'A', 'E', 'T', 'H', 'E', 'R', 'C', 'V'};
 constexpr uint64_t kAlign = 4096;
 constexpr uint64_t kBlock = 1ull << 20;    // one hash per block
 constexpr uint64_t kStage = 8ull << 20;    // one write
