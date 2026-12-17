@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en" translate="no">
+<head>
+<meta charset="utf-8">
+<meta name="google" content="notranslate">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AETHER — Local Blackwell Console</title>
+<link rel="icon" href="web/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/geist-latin-wght.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/geist-mono-latin-wght.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="web/aether.css">
+<script defer src="web/marked.js"></script>
+<script defer src="web/aether-viz.js"></script>
+<script defer src="web/aether-app.js"></script>
+</head>
+<body>
+
+<div class="ae-shell" id="ae-shell">
+  <!-- Top Command Bar -->
+  <header class="ae-topbar" id="ae-topbar" role="banner">
+    <div class="tb-left">
+      <a class="ae-brand" href="./" data-view="console" aria-label="Aether Console">
+        <img class="ae-mark" src="web/aether-mark.svg" alt="" width="28" height="28">
+        <span class="ae-wordmark">AETHER</span>
+      </a>
+      <span class="tb-sep" aria-hidden="true"></span>
+      <div class="ae-dd" id="dd-model">
+        <button type="button" class="model-pill" id="btn-model" aria-haspopup="menu" aria-expanded="false">
+          <span class="status-dot" id="model-dot" data-state="idle"></span>
+          <span class="mp-name" id="model-name">Connecting…</span>
+          <span class="mp-meta mono" id="model-meta"></span>
+          <svg class="ic sm chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.2L8 9.8l3.5-3.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <div class="ae-pop" id="pop-model" hidden role="menu"></div>
+      </div>
+    </div>
+
+    <nav class="ae-nav" role="tablist" aria-label="Workspace views">
+      <button type="button" class="nav-tab" role="tab" data-view="console" aria-selected="true">Console</button>
+      <button type="button" class="nav-tab" role="tab" data-view="chat" aria-selected="false">Chat</button>
+      <button type="button" class="nav-tab" role="tab" data-view="requests" aria-selected="false">
+        Requests <span class="nav-badge mono" id="nav-req-badge" hidden>0</span>
+      </button>
+      <button type="button" class="nav-tab" role="tab" data-view="hardware" aria-selected="false">Hardware</button>
+    </nav>
+
+    <div class="tb-right">
+      <button type="button" class="pill-btn mono" id="btn-copy-addr" title="Copy OpenAI base URL">
+        <span id="addr-text">127.0.0.1:8090</span>
+      </button>
+      <button type="button" class="pill-btn accent" id="btn-share" title="Benchmark & Share Card">
+        <svg class="ic sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 12.5h10M4.5 9.5l2.5-3 2.5 2 3-4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>Bench &amp; Share</span>
+      </button>
+      <button type="button" class="icon-btn" id="btn-about" title="About Aether &amp; Credits" aria-label="About Aether">
+        <svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 7.2v3.6M8 4.9v.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- API Key Lock Overlay (only shown if server returns 401) -->
+  <div class="ae-lock" id="ae-lock" hidden>
+    <div class="lock-card">
+      <img src="web/aether-mark.svg" alt="" width="44" height="44">
+      <div class="lock-wordmark">AETHER</div>
+      <div class="lock-sub mono">A HADRIAN LABS PROJECT</div>
+      <p class="lock-desc">This Aether server is protected by an API key. Enter your key to unlock telemetry and chat.</p>
+      <form id="lock-form" class="lock-form">
+        <input type="password" id="lock-input" class="ae-input mono" placeholder="Bearer API key" autocomplete="off" required>
+        <button type="submit" class="ae-btn primary">Unlock</button>
+      </form>
+      <p class="lock-err" id="lock-err" role="alert"></p>
+    </div>
+  </div>
+
+  <!-- Main Workspace Stage -->
+  <main class="ae-main" id="ae-main" tabindex="-1">
+
+    <!-- ==================== VIEW 1: CONSOLE ==================== -->
+    <section class="ae-view" id="view-console" aria-label="Console telemetry">
+      <!-- Live Loading / Idle Notice Banner (when loading or unloaded) -->
+      <div class="ae-banner" id="load-banner" hidden>
+        <div class="banner-top">
+          <span class="status-dot" data-state="loading"></span>
+          <strong id="load-title">Loading model weights…</strong>
+          <span class="mono muted" id="load-pct"></span>
+        </div>
+        <div class="banner-bar"><div class="banner-fill" id="load-fill"></div></div>
+      </div>
+
+      <!-- Row 1: Hero Throughput Charts (Decode + Prefill) -->
+      <div class="grid-2 hero-grid">
+        <article class="ae-card chart-card">
+          <div class="card-head">
+            <div>
+              <div class="kicker">DECODE THROUGHPUT</div>
+              <div class="metric-row">
+                <span class="metric-val mono" id="m-decode">—</span>
+                <span class="metric-unit mono">tok/s</span>
+                <span class="metric-tag mono" id="m-decode-phase" hidden></span>
+              </div>
+            </div>
+            <div class="stat-chips" id="m-decode-chips"></div>
+          </div>
+          <div class="chart-well" id="chart-decode"></div>
+          <div class="card-foot mono" id="foot-decode">Waiting for decode activity…</div>
+        </article>
+
+        <article class="ae-card chart-card">
+          <div class="card-head">
+            <div>
+              <div class="kicker">PREFILL &amp; SPECULATION</div>
+              <div class="metric-row">
+                <span class="metric-val mono violet" id="m-prefill">—</span>
+                <span class="metric-unit mono">tok/s</span>
+              </div>
+            </div>
+            <div class="stat-chips" id="m-prefill-chips"></div>
+          </div>
+          <div class="chart-well" id="chart-prefill"></div>
+          <div class="card-foot mono" id="foot-prefill">Prompt processing &amp; speculative draft efficiency</div>
+        </article>
+      </div>
+
+      <!-- Row 2: Signature Aether Pixel-Strata Instruments -->
+      <div class="grid-2 strata-grid">
+        <!-- Context Core: 32x8 Pixel Core Sample -->
+        <article class="ae-card">
+          <div class="card-head tight">
+            <div>
+              <h2 class="card-title">Context core</h2>
+              <p class="card-sub">32 &times; 8 core sample &mdash; Hare-Niemeyer exact proportions, filling bottom-up left-to-right.</p>
+            </div>
+            <span class="mono badge" id="ctx-pct-badge">0%</span>
+          </div>
+          <div class="strata-well">
+            <canvas id="canvas-ctx-core" class="strata-canvas" width="640" height="160" aria-label="Context core visualization"></canvas>
+            <div class="strata-meta mono" id="ctx-core-meta">32 &times; 8 cells &middot; 0 / 0 tokens</div>
+          </div>
+          <div class="legend-grid mono">
+            <div class="leg-item"><span class="sw violet"></span><span>cached</span><em id="leg-cached">0</em></div>
+            <div class="leg-item"><span class="sw ether-mid"></span><span>prompt</span><em id="leg-prompt">0</em></div>
+            <div class="leg-item"><span class="sw ether-hi"></span><span>generating</span><em id="leg-gen">0</em></div>
+            <div class="leg-item"><span class="sw coral"></span><span>85% mark</span><em id="leg-mark">85%</em></div>
+            <div class="leg-item"><span class="sw sand-dark"></span><span>headroom</span><em id="leg-free">100%</em></div>
+          </div>
+        </article>
+
+        <!-- Expert Strata & VRAM Fit Bar -->
+        <article class="ae-card">
+          <div class="card-head tight">
+            <div>
+              <h2 class="card-title">Residency map &amp; fit bar</h2>
+              <p class="card-sub">Ether runs on GPU; violet on peer GPU; sand on CPU/RAM &mdash; offload is a neutral fact, not an alarm.</p>
+            </div>
+            <span class="mono badge ether" id="exp-hit-badge">—</span>
+          </div>
+          <div class="strata-well">
+            <canvas id="canvas-experts" class="strata-canvas" width="640" height="160" aria-label="Expert tier residency map"></canvas>
+            <div class="strata-meta mono" id="exp-map-meta">Waiting for expert placement…</div>
+          </div>
+          <div class="fit-bars" id="fit-bars"></div>
+        </article>
+      </div>
+
+      <!-- Row 3: Lower Telemetry Panel (Recent Requests / Live Logs / Session Totals) -->
+      <article class="ae-card lower-card">
+        <div class="subtab-bar">
+          <div class="subtabs" role="tablist">
+            <button type="button" class="subtab" data-sub="recent" aria-selected="true">Recent Requests</button>
+            <button type="button" class="subtab" data-sub="logs" aria-selected="false">Live Logs <span class="live-dot" id="log-live-dot"></span></button>
+          </div>
+          <div class="subtab-tools">
+            <div class="seg" id="log-filter-seg" hidden>
+              <button type="button" data-lf="all" aria-pressed="true">All</button>
+              <button type="button" data-lf="warn" aria-pressed="false">Warnings</button>
+            </div>
+            <button type="button" class="mini-btn" id="btn-log-tail" hidden>Jump to latest</button>
+            <span class="mono muted small" id="totals-strip"></span>
+          </div>
+        </div>
+        <div class="subpane" id="sub-recent"></div>
+        <div class="subpane logs-pane mono" id="sub-logs" hidden>
+          <div class="log-stream" id="log-stream" role="log" aria-live="off"></div>
+        </div>
+      </article>
+    </section>
+
+    <!-- ==================== VIEW 2: CHAT STUDIO ==================== -->
+    <section class="ae-view" id="view-chat" aria-label="Interactive chat" hidden>
+      <div class="chat-shell">
+        <div class="chat-header">
+          <div class="chat-hdr-left">
+            <span class="mono muted" id="chat-model-label">—</span>
+            <span class="chat-mini-ctx" id="chat-mini-ctx" title="Conversation token budget"></span>
+          </div>
+          <div class="chat-hdr-right">
+            <label class="effort-wrap mono">
+              <span>Effort</span>
+              <select id="chat-effort" class="ae-select mono">
+                <option value="none">off</option>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high" selected>high</option>
+              </select>
+            </label>
+            <button type="button" class="toggle-chip" id="btn-chat-docs" aria-pressed="false" title="Allow assistant to query live Aether telemetry and docs/">
+              <span class="chip-dot"></span>
+              <span>Aether Docs</span>
+            </button>
+            <button type="button" class="mini-btn" id="btn-chat-new">New chat</button>
+          </div>
+        </div>
+
+        <div class="chat-feed" id="chat-feed" role="log" aria-live="off"></div>
+
+        <div class="chat-composer-wrap">
+          <div class="chat-composer">
+            <textarea id="chat-input" rows="1" placeholder="Ask anything… (Enter to send, Shift+Enter for newline)" aria-label="Chat message"></textarea>
+            <button type="button" class="ae-btn primary" id="btn-chat-send">Send</button>
+          </div>
+          <div class="chat-hint mono">
+            <span id="chat-hint-left">Direct OpenAI streaming via /v1/chat/completions</span>
+            <span id="chat-token-est"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 3: REQUESTS MONITOR ==================== -->
+    <section class="ae-view" id="view-requests" aria-label="API Request Monitor" hidden>
+      <div class="req-layout">
+        <aside class="ae-card req-sidebar">
+          <div class="req-controls">
+            <input type="search" id="req-search" class="ae-input mono" placeholder="Filter by id, path, or model…" autocomplete="off">
+            <div class="req-bar">
+              <div class="seg" id="req-filter">
+                <button type="button" data-rf="all" aria-pressed="true">All <em id="rc-all">0</em></button>
+                <button type="button" data-rf="active" aria-pressed="false">Active <em id="rc-act">0</em></button>
+                <button type="button" data-rf="error" aria-pressed="false">Errors <em id="rc-err">0</em></button>
+              </div>
+              <button type="button" class="mini-btn" id="btn-req-clear">Clear</button>
+            </div>
+          </div>
+          <div class="req-list" id="req-list" role="listbox" aria-label="Recorded requests"></div>
+        </aside>
+
+        <article class="ae-card req-detail" id="req-detail">
+          <div class="empty-state">Select a request on the left to inspect its prompt, reasoning, response, and timings.</div>
+        </article>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 4: HARDWARE ==================== -->
+    <section class="ae-view" id="view-hardware" aria-label="Hardware telemetry" hidden>
+      <div class="hw-grid" id="hw-gpus"></div>
+      <div class="grid-2 hw-sys-grid" id="hw-system"></div>
+    </section>
+
+  </main>
+
+  <!-- Subtle Status Footer -->
+  <footer class="ae-footer mono">
+    <button type="button" class="foot-ticker" id="foot-ticker" title="Jump to live logs">
+      <span class="live-dot" id="sse-dot"></span>
+      <span id="foot-ticker-text">Connecting to Aether telemetry stream…</span>
+    </button>
+    <div class="foot-right">
+      <span id="foot-session"></span>
+      <span class="foot-sep">&middot;</span>
+      <span class="muted">A HADRIAN LABS PROJECT</span>
+    </div>
+  </footer>
+</div>
+
+<!-- Modal Host (Bench & Share / About) -->
+<div class="ae-modal-backdrop" id="ae-modal" hidden></div>
+
+</body>
+</html>

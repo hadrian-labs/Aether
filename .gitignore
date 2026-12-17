@@ -1,0 +1,10 @@
+build/
+bin/
+.venv/
+__pycache__/
+*.pyc
+*.aether
+*.gguf
+*.log
+*.pdb
+.DS_Store

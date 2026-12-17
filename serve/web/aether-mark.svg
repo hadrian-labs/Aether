@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Aether">
+  <defs>
+    <linearGradient id="ae-ring" x1="12%" y1="12%" x2="88%" y2="88%">
+      <stop offset="0%" stop-color="#D8F3FF"/>
+      <stop offset="48%" stop-color="#74C7EC"/>
+      <stop offset="100%" stop-color="#2E749B"/>
+    </linearGradient>
+    <linearGradient id="ae-orbit" x1="0%" y1="75%" x2="100%" y2="25%">
+      <stop offset="0%" stop-color="#3C8BB5"/>
+      <stop offset="50%" stop-color="#C8EEFF"/>
+      <stop offset="100%" stop-color="#5DB5DF"/>
+    </linearGradient>
+    <radialGradient id="ae-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#E6F8FF" stop-opacity="0.95"/>
+      <stop offset="35%" stop-color="#74C7EC" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#74C7EC" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="ae-front">
+      <rect x="0" y="22" width="64" height="42"/>
+    </clipPath>
+    <clipPath id="ae-back">
+      <rect x="0" y="0" width="64" height="34"/>
+    </clipPath>
+  </defs>
+  <!-- Back half of tilted equatorial orbit -->
+  <g transform="rotate(-34 32 32)" clip-path="url(#ae-back)">
+    <ellipse cx="32" cy="32" rx="28.5" ry="9.5" fill="none" stroke="url(#ae-orbit)" stroke-width="2.4" opacity="0.58"/>
+  </g>
+  <!-- Soft core aura -->
+  <circle cx="32" cy="32" r="14" fill="url(#ae-glow)"/>
+  <!-- Main orbital sphere ring -->
+  <circle cx="32" cy="32" r="18.5" fill="none" stroke="url(#ae-ring)" stroke-width="2.7"/>
+  <!-- Inner orbital spark / moon (upper-left) -->
+  <ellipse cx="23.5" cy="22.5" rx="2.6" ry="1.15" fill="#8CD4F2" opacity="0.72"/>
+  <!-- Four-point celestial star core -->
+  <path d="M32 23.5 L33.4 30.6 L40.8 32 L33.4 33.4 L32 40.5 L30.6 33.4 L23.2 32 L30.6 30.6 Z" fill="#F2FBFF"/>
+  <rect x="21" y="31.35" width="22" height="1.3" rx="0.65" fill="#B8E6FA" opacity="0.55"/>
+  <!-- Front half of tilted equatorial orbit -->
+  <g transform="rotate(-34 32 32)" clip-path="url(#ae-front)">
+    <ellipse cx="32" cy="32" rx="28.5" ry="9.5" fill="none" stroke="url(#ae-orbit)" stroke-width="2.8" stroke-linecap="round"/>
+  </g>
+</svg>
