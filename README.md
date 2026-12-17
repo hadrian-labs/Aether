@@ -4,6 +4,8 @@
 
 # Aether
 
+[![Build & Release (CUDA 13.3)](https://github.com/hadrian-labs/aether/actions/workflows/release.yml/badge.svg)](https://github.com/hadrian-labs/aether/actions/workflows/release.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 A Blackwell-native (`sm_120` / `sm_121`) local inference engine for large Mixture-of-Experts models on consumer NVIDIA GPUs, maintained by [Hadrian Labs](https://github.com/hadrian-labs).
 
 Aether pairs native Blackwell tensor-core execution with mixed-precision per-expert MoE kernels, fused register-level Block-16 Hadamard transforms, optional per-head Q/K channel scaling, multi-GPU peer offloading with elastic KV growth, and a built-in Web Console plus OpenAI/Anthropic-compatible API server via `aether serve`.
@@ -53,6 +55,18 @@ Measured on **Qwen4-35B-A3B** ([`Hadrian-Qwen4-35B-A3B-Blackwell-V2.aether`](htt
 - **Compiler:** Visual Studio 2022+ Build Tools (Windows) or GCC 12+ / Clang 17+ (Linux), CMake `3.24+`, Ninja
 - **Python:** **`3.12+`** (recommended inside a local `.venv`, which `bin/aether serve` detects automatically)
 - **Host RAM:** `32 GB` minimum for 35B MoE models on 16 GB GPUs (default NVMe `--ple-io direct`); `48-64 GB+` if using `--ple-io ram`
+
+---
+
+## Prebuilt Releases (Recommended)
+
+Prebuilt **Windows x64** and **Linux x86_64** archives compiled with **CUDA 13.3** (`qwen4exp;deepseek41`, `sm_120`) are published on the [Releases page](https://github.com/hadrian-labs/aether/releases) with `SHA256SUMS.txt`.
+
+1. Extract the release archive and keep `bin/aether` (or `bin\aether.exe`) inside the extracted folder.
+2. Create a local Python 3.12+ virtual environment inside that folder:
+   - **Windows:** `python -m venv .venv` then `.venv\Scripts\pip install -r requirements.txt`
+   - **Linux:** `python3 -m venv .venv` then `.venv/bin/pip install -r requirements.txt`
+3. Make sure CUDA 13.x cuBLAS (`cublas64_13.dll` on Windows / `libcublas.so.13` on Linux) is available via your CUDA Toolkit 13.x `PATH` / `LD_LIBRARY_PATH` (or `pip install nvidia-cublas`).
 
 ---
 
