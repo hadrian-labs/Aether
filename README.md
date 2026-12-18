@@ -31,7 +31,7 @@ Aether pairs native Blackwell tensor-core execution with mixed-precision per-exp
   <img src="docs/assets/benchmark-throughput.png" alt="Aether v1.0.0 Decode Throughput and Cold Prefill Context Scaling on Consumer 16 GB Blackwell GPUs" width="100%">
 </p>
 
-Measured on **Qwen4-35B-A3B** ([`Hadrian-Qwen4-35B-A3B-Blackwell-V2.aether`](https://huggingface.co/HadrianLabs/Qwen4-35B-A3B-Hadrian-Blackwell-V2-Aether), `31.97 GiB`) via [`hadrian-labs/evals`](https://github.com/hadrian-labs/evals) (`eval.py speed` + `eval.py run`, `temperature=0`, `seed=42`, `thinking=off`, `INT8` KV, `dflash2` speculative drafter, `--ple-io ram`, verified `0%` cached cold prefill):
+Measured on **Qwen4-35B-A3B** ([`Qwen4-35B-A3B.aether`](https://huggingface.co/HadrianLabs/Qwen4-35B-A3B-Aether), `31.97 GiB`) via [`hadrian-labs/evals`](https://github.com/hadrian-labs/evals) (`eval.py speed` + `eval.py run`, `temperature=0`, `seed=42`, `thinking=off`, `INT8` KV, `dflash2` speculative drafter, `--ple-io ram`, verified `0%` cached cold prefill):
 
 ### Standardized Decode & Cold-Prefill Scaling (RTX 5060 Ti 16 GB)
 
@@ -44,7 +44,7 @@ Measured on **Qwen4-35B-A3B** ([`Hadrian-Qwen4-35B-A3B-Blackwell-V2.aether`](htt
 
 - **NIAH Multi-Needle (`4K` to `128K` / `134,220` actual tokens, `INT8` KV):** **`100.0%`** (`45/45` needles across `15/15` trials; `128K` cold prefill at **`7,355 tok/s`** and decode at **`216.1 tok/s`**).
 - **Coding, Instruction Following & Tool Use (`1,138` consecutive requests, `0` errors):** **`85.98%`** HumanEval+ (`363.8 tok/s` med), **`76.19%`** MBPP+ (`277.6 tok/s` med), **`78.19%`** prompt-strict / **`82.62%`** prompt-loose IFEval (`n=541`), and **`92.50%`** (`37/40`) JSON Schema & OpenAI Tool-Calling.
-- **Full Model Quality Benchmarks & Raw Ledger:** See the [`Hadrian-Qwen4-35B-A3B-Blackwell-V2-Aether`](https://huggingface.co/HadrianLabs/Qwen4-35B-A3B-Hadrian-Blackwell-V2-Aether) model card and `eval_results.json`.
+- **Full Model Quality Benchmarks & Raw Ledger:** See the [`Qwen4-35B-A3B-Aether`](https://huggingface.co/HadrianLabs/Qwen4-35B-A3B-Aether) model card and `eval_results.json`.
 - **Blackwell Kernel Roofline & Hardware SASS Counters:** See [docs/kernel-benchmarks.md](docs/kernel-benchmarks.md) (reproducible via `aether-kernel-bench`: `91.5%` GDDR7 peak decode, `90.5%` peak / `+1.1%` delta with fused `H_16 / 4`, `85.5%` peak mixed-`v8` CUDA Graph + PDL, `0` register spill).
 
 ---
@@ -110,16 +110,21 @@ The built binary is written to `bin/aether`.
 
 ### Published `.aether` Models (Prebuilt Out of the Box)
 
-- **Qwen4-35B-A3B (Blackwell-V2):** [`HadrianLabs/Qwen4-35B-A3B-Hadrian-Blackwell-V2-Aether`](https://huggingface.co/HadrianLabs/Qwen4-35B-A3B-Hadrian-Blackwell-V2-Aether) (`31.97 GiB`, mixed `NVFP4 + MXFP8` + fused Block-16 Hadamard + `dflash2`).
+- **Qwen4-35B-A3B (Full 4-Bit, 32 GB / 2x 16 GB Peer):** [`HadrianLabs/Qwen4-35B-A3B-Aether`](https://huggingface.co/HadrianLabs/Qwen4-35B-A3B-Aether) (`31.97 GiB`, mixed `NVFP4 + MXFP8` + fused Block-16 Hadamard + `dflash2`).
+- **Qwen4-35B-A3B (Single-16 GB Zero-Spill):** [`HadrianLabs/Qwen4-35B-A3B-Single-GPU-Aether`](https://huggingface.co/HadrianLabs/Qwen4-35B-A3B-Single-GPU-Aether) (`26.56 GiB`, `STQ-PAIR1 v8` Trellis, `100%` VRAM on one 16 GB card + `dflash2`).
 - **Inkling-2-Mini (NVFP4 & Compact):** [`HadrianLabs/Inkling-2-Mini-Hadrian-Aether`](https://huggingface.co/HadrianLabs/Inkling-2-Mini-Hadrian-Aether) (`NVFP4` & `Compact` packs with vision + `dflash2`).
 - **DeepSeek-V4.1 (`deepseek41`):** Adapter precompiled in all release binaries (`v8` per-expert EXL3/STQ-PAIR1, `NVFP4`, `IQ1-IQ3`/`MXFP4`, Engram, vision, and `dspark`).
 
 ### 1. Download a Model
 
 ```bash
-# Qwen4-35B-A3B Blackwell-V2
-hf download HadrianLabs/Qwen4-35B-A3B-Hadrian-Blackwell-V2-Aether \
-  Hadrian-Qwen4-35B-A3B-Blackwell-V2.aether --local-dir .
+# Qwen4-35B-A3B (Full 4-bit)
+hf download HadrianLabs/Qwen4-35B-A3B-Aether \
+  Qwen4-35B-A3B.aether --local-dir .
+
+# Or Qwen4-35B-A3B (Single-16 GB zero-spill)
+hf download HadrianLabs/Qwen4-35B-A3B-Single-GPU-Aether \
+  Qwen4-35B-A3B-Single-GPU.aether --local-dir .
 
 # Or Inkling-2-Mini (NVFP4 or Compact)
 hf download HadrianLabs/Inkling-2-Mini-Hadrian-Aether \
@@ -143,7 +148,7 @@ Start Aether with no `--model` flag (or point it at a folder of `.aether` packs)
 #### Single 16 GB Blackwell GPU (e.g., RTX 5060 Ti 16 GB, `32 GB+` RAM safe)
 
 ```bash
-./bin/aether serve Hadrian-Qwen4-35B-A3B-Blackwell-V2.aether \
+./bin/aether serve Qwen4-35B-A3B.aether \
   --alias Qwen4-35B-A3B \
   --gpu 0 \
   --drafter dflash2 \
@@ -159,7 +164,7 @@ Start Aether with no `--model` flag (or point it at a folder of `.aether` packs)
 #### Single 32 GB Blackwell GPU (e.g., RTX 5090, `100%` VRAM)
 
 ```bash
-./bin/aether serve Hadrian-Qwen4-35B-A3B-Blackwell-V2.aether \
+./bin/aether serve Qwen4-35B-A3B.aether \
   --alias Qwen4-35B-A3B \
   --gpu 0 \
   --drafter dflash2 \
@@ -173,7 +178,7 @@ Start Aether with no `--model` flag (or point it at a folder of `.aether` packs)
 #### Dual 16 GB Blackwell GPUs (Peer Mode, `100%` VRAM Expert Residency)
 
 ```bash
-./bin/aether serve Hadrian-Qwen4-35B-A3B-Blackwell-V2.aether \
+./bin/aether serve Qwen4-35B-A3B.aether \
   --alias Qwen4-35B-A3B \
   --gpu 0,1 --gpu-mode peer \
   --drafter dflash2 \
