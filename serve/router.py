@@ -16,10 +16,13 @@ from __future__ import annotations
 
 import collections
 import hashlib
+import os
 import threading
 import time
 
-from serve.engine.errors import EngineDied, EngineStartError, EngineStuck, GpuBusy, ModelUnavailable, ServerStarting
+from serve.engine import suspend
+from serve.engine.console import hardware_view
+from serve.engine.errors import EngineDied, EngineStartError, EngineStuck, GpuBusy, ModelBusy, ModelUnavailable, ServerStarting
 from serve.live import LiveRequests
 from serve.parking import ModelCache
 from serve.service import Outcome, available_ram_mib
@@ -105,6 +108,8 @@ class Router:
         self.stopping = False
         self.worker = None
         self.live = LiveRequests()                      # the running requests, for answer now
+        self.library_loader = None                      # optional (path, opts) -> dict for UI library loading
+        self._tel_lock = threading.Lock()
 
     def replicas_for(self, svc):
         return self.pools.get(svc, (svc,))
@@ -128,6 +133,11 @@ class Router:
     def registering(self) -> bool:
         return self.registry is not None and not self.registry.done
 
+    @property
+    def idle(self) -> bool:
+        """True when startup finished with zero models configured (zero-CLI library mode)."""
+        return not self.services and not self.registering
+
     def starting_text(self) -> str:
         status = self.registry.status() if self.registry else {"checked": 0, "total": 0}
         return f"the server is starting: {status['checked']} of {status['total']} models checked; try again shortly"
@@ -145,6 +155,85 @@ class Router:
             if not self.multi and svc not in self.pools:
                 self.current = svc
         self.registry.ready(index, svc)
+
+    def register_dynamic_service(self, svc, pool=()) -> None:
+        """Add or replace a dynamically loaded library model safely without colliding with active requests, startup, or swaps."""
+        replicas = tuple(pool) if pool else ()
+        old_same = None
+        old_replicas = ()
+        new_path = getattr(svc.engine, "model_path", None)
+        norm_new = os.path.normcase(os.path.realpath(new_path)) if isinstance(new_path, str) and new_path else None
+        with self.cv:
+            if (self.stopping or self.registering or self.swap or self._unloading or self.running
+                    or self.queue or self.external_sleep is not None or self._sleep_control
+                    or any(getattr(r, "loading", False) for r in self.engines)):
+                raise ModelBusy("another model is starting, swapping, sleeping, unloading, or serving a request")
+            if norm_new is not None:
+                for s in self.services:
+                    sp = getattr(s.engine, "model_path", None)
+                    if isinstance(sp, str) and sp and os.path.normcase(os.path.realpath(sp)) == norm_new:
+                        old_same = s
+                        break
+            if old_same is None:
+                old_same = next((s for s in self.services if s.model == svc.model), None)
+            old_replicas = tuple(self.replicas_for(old_same)) if old_same is not None else ()
+            self._unloading = old_same or svc
+        try:
+            if old_same is not None:
+                for r in old_replicas:
+                    r.stop()
+                    if self.cache is not None:
+                        with self.park_lock:
+                            if r in self.cache:
+                                self._evict(r, "reloaded")
+                    r.swap_out()
+                    if r.vision is not None and hasattr(r.vision, "close"):
+                        try:
+                            r.vision.close()
+                        except Exception:
+                            pass
+            with self.cv:
+                if old_same is not None:
+                    idx = self.services.index(old_same)
+                    self.services[idx] = svc
+                    old_set = set(old_replicas)
+                    self.engines = [e for e in self.engines if e not in old_set]
+                    self.pools.pop(old_same, None)
+                    for r in old_replicas:
+                        self.primary.pop(r, None)
+                    self.errors.pop(id(old_same), None)
+                    if self.registry is not None:
+                        with self.registry.cv:
+                            for slot in self.registry.slots:
+                                if slot.svc is old_same:
+                                    slot.svc = svc
+                                    slot.names = svc.served_names()
+                                    slot.name = svc.model
+                    if self.current is old_same:
+                        self.current = None
+                    if self._front is old_same:
+                        self._front = svc
+                else:
+                    self.services.append(svc)
+                    if self._front is None:
+                        self._front = svc
+                if replicas:
+                    self.pools[svc] = replicas
+                    self.primary.update((r, svc) for r in replicas)
+                new_replicas = self.replicas_for(svc)
+                self.engines.extend(new_replicas)
+                sampler = getattr(self.shared, "telemetry", None)
+                if sampler is not None:
+                    for r in new_replicas:
+                        r.telemetry = sampler
+                self._unloading = None
+                self.cv.notify_all()
+        except BaseException:
+            with self.cv:
+                self._unloading = None
+                self.cv.notify_all()
+            raise
+        self.start_telemetry()
 
     def set_cache(self, cache_mib: int, ram_floor_mib: int) -> None:
         """The model cache of a router whose models came after its start."""
@@ -181,31 +270,64 @@ class Router:
 
     def models(self) -> list[dict]:
         """What /v1/models lists: every configured model, loaded or not; while the server registers them, the ones
-        not registered yet (or refused) come from the config alone."""
+        not registered yet (or refused) come from the config alone. Also includes dynamically loaded library models."""
         if self.registry is not None:
-            return [self._row(slot.svc) if slot.state == READY else self.registry.placeholder(slot, self.created)
+            rows = [self._row(slot.svc) if slot.state == READY else self.registry.placeholder(slot, self.created)
                     for slot in list(self.registry.slots)]
-        return [self._row(svc) for svc in self.services]
+            listed = {id(slot.svc) for slot in self.registry.slots if slot.svc is not None}
+            rows.extend(self._row(svc) for svc in list(self.services) if id(svc) not in listed)
+            return rows
+        return [self._row(svc) for svc in list(self.services)]
 
     def _row(self, svc) -> dict:
         model = svc.model_entry()
-        if svc in self.pools and any(r.loading for r in self.pools[svc]):
+        with self.cv:
+            pool = tuple(self.pools.get(svc) or ())
+        if pool and any(r.loading for r in pool):
             model["status"] = {"value": "loading"}
-        elif svc in self.pools and any(r.loaded() for r in self.pools[svc]):
+        elif pool and any(r.loaded() for r in pool):
             model["status"] = {"value": "loaded"}
         why = self.errors.get(id(svc))
         if why and model["status"]["value"] == "unloaded":
             model["status"] = {"value": "failed", "error": why}
         if self.cache is not None:
             with self.park_lock:
-                held = [self.cache.held_mib(r) for r in self.replicas_for(svc) if r in self.cache]
+                held = [self.cache.held_mib(r) for r in (pool or (svc,)) if r in self.cache]
                 model["parked_mib"] = sum(held) if held else None
         return model
 
+    @staticmethod
+    def _sleep_reason() -> str | None:
+        if suspend.available():
+            return None
+        return "windows" if os.name == "nt" else "driver"
+
     def starting_frame(self) -> dict:
-        """What the page shows before any model is registered: the configured models and how far their checks are."""
-        return {"live": {"state": "starting"}, "engine": {}, "history": {}, "requests": [], "slots": [],
-                "models": self.models(), "swap": None, "startup": self.registry.status()}
+        """What the page shows before any model is registered (starting or zero-CLI idle library mode)."""
+        tel = self.shared.telemetry.snapshot() if getattr(self.shared, "telemetry", None) else \
+            {"now": {"gpus": []}, "history": {}, "static": {"gpus": []}}
+        hw = hardware_view(tel["now"], tel["static"], {}, {}, [])
+        startup = self.registry.status() if self.registry is not None else {
+            "state": "ready", "total": 0, "checked": 0, "failed": []}
+        return {
+            "live": {"state": "idle" if self.idle else "starting", "queued": 0, "queue": []},
+            "engine": {
+                "model": None,
+                "sleep_supported": suspend.available(),
+                "sleep_unavailable_reason": self._sleep_reason(),
+                "asleep": False,
+                "has_vision": False,
+                "model_path": None,
+            },
+            "history": tel["history"],
+            "hardware": hw,
+            "hardware_static": tel["static"],
+            "requests": [],
+            "slots": [],
+            "models": self.models(),
+            "swap": None,
+            "startup": startup,
+        }
 
     def swap_status(self) -> dict | None:
         """The swap under way, for /metrics and /health."""
@@ -219,13 +341,15 @@ class Router:
     def metrics(self, svc, include_slots: bool = False, *, model_queue: bool = False) -> dict:
         """Include the router queue for the console or only this model's turns for its Prometheus series."""
         m = svc.metrics(include_slots=True) if include_slots else svc.metrics()
-        if svc in self.pools:
-            replicas = [m, *(r.metrics() for r in self.pools[svc][1:])]
+        with self.cv:
+            pool = tuple(self.pools.get(svc) or ())
+        if pool:
+            replicas = [m, *(r.metrics() for r in pool[1:])]
             live = [r["live"] for r in replicas]
             m = {**m, "live": dict(m["live"])}
             m["replicas"] = [{"gpu": r.gpu_index, "state": state["state"], "queued": state["queued"],
                               "tok_s": state["tok_s"], "load": state["load"]}
-                             for r, state in zip(self.pools[svc], live)]
+                             for r, state in zip(pool, live)]
             states = ("generating", "reading", "loading", "idle", "asleep", "unloaded")
             lead = min(live, key=lambda r: states.index(r["state"]))
             m["live"].update(lead)
@@ -239,15 +363,25 @@ class Router:
                        for t in self.queue if t.holds and (not model_queue or t.svc is svc)]
         m["live"]["queued"] += len(waiting)
         m["live"]["queue"] = m["live"]["queue"] + waiting
+        m = {**m, "engine": {
+            **m.get("engine", {}),
+            "sleep_supported": suspend.available(),
+            "sleep_unavailable_reason": self._sleep_reason(),
+            "asleep": bool(getattr(svc.engine, "asleep", False)),
+            "has_vision": svc.vision is not None,
+            "model_path": getattr(svc.engine, "model_path", None),
+        }}
         startup = {"startup": self.registry.status()} if self.registry is not None else {}
         return {**m, "models": self.models(), "swap": self.swap_status(), **startup}
 
     def prom_snapshot(self, svc) -> dict:
         """Prometheus snapshot for `svc`, summing engine-scoped counters across pooled replicas."""
         snap = svc.prom_snapshot()
-        if svc not in self.pools:
+        with self.cv:
+            pool = tuple(self.pools.get(svc) or ())
+        if not pool:
             return snap
-        snaps = [snap, *(r.prom_snapshot() for r in self.pools[svc][1:])]
+        snaps = [snap, *(r.prom_snapshot() for r in pool[1:])]
         lookups = [s["expert_lookups"] for s in snaps if isinstance(s.get("expert_lookups"), dict)]
         if lookups:
             snap["expert_lookups"] = {k: sum(x.get(k, 0) for x in lookups) for k in ("vram", "peer", "ram", "ssd")}
@@ -392,8 +526,6 @@ class Router:
         primary = self.primary.get(svc, svc)
         if primary in self.pools:
             return self._unload_pool(primary, svc, idle_for)
-        if not self.multi:
-            return svc.unload(idle_for=idle_for)
         if not hasattr(svc.engine, "unload"):
             return "unsupported"
         claimed = False
@@ -402,7 +534,7 @@ class Router:
                 return "busy"
             if self._unloading or any(t.svc is svc for t in self.queue):
                 return "busy"
-            if self.current is svc:
+            if self.current is svc or (not self.multi and svc in self.services):
                 if self.running > 0:
                     return "busy"
                 self._unloading = svc
@@ -481,14 +613,31 @@ class Router:
         return self.shown().trace()
 
     def start_telemetry(self) -> None:
-        """One hardware sampler over the cards of every model; the speeds are the shown model's."""
-        current = getattr(self.shared, "telemetry", None)
-        if current is None or current.stopped():
-            from serve.util.telemetry import Telemetry
-            cards = list(dict.fromkeys(i for svc in self.engines for i in (getattr(svc, "gpu_indices", None) or [0])))
-            sampler = Telemetry(extra=lambda: self.shown().telemetry_extra(), gpu_indices=cards)
-            for svc in [*self.engines, self.shared]:
-                svc.telemetry = sampler
+        """One hardware sampler over the cards of every model (or all NVML cards in idle mode)."""
+        with self._tel_lock:
+            current = getattr(self.shared, "telemetry", None)
+            with self.cv:
+                engines_snap = list(self.engines)
+            cards = list(dict.fromkeys(i for svc in engines_snap for i in (getattr(svc, "gpu_indices", None) or [0])))
+            if not cards:
+                try:
+                    from serve.library import detect_hardware
+                    cards = [g["index"] for g in detect_hardware().get("gpus", [])] or [0]
+                except Exception:
+                    cards = [0]
+            cur_cards = [i for i, _ in getattr(current, "gpus", ())] if current is not None else []
+            if current is None or current.stopped() or any(c not in cur_cards for c in cards):
+                if current is not None and not current.stopped():
+                    current.stop()
+                from serve.util.telemetry import Telemetry
+                all_cards = list(dict.fromkeys([*cur_cards, *cards]))
+                sampler = Telemetry(extra=lambda: self.shown().telemetry_extra() if self.services else {}, gpu_indices=all_cards)
+                for svc in [*engines_snap, self.shared]:
+                    svc.telemetry = sampler
+            else:
+                for svc in engines_snap:
+                    if getattr(svc, "telemetry", None) is not current:
+                        svc.telemetry = current
 
     def stop_telemetry(self) -> None:
         sampler = getattr(self.shared, "telemetry", None)

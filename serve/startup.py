@@ -34,6 +34,12 @@ class Shared:
         self.host_names: set[str] = set(LOOPBACK_NAMES)
         self.telemetry = None
         self.config_entries: list[dict] = []          # the --config file's "models", as written, for /api/salty/config
+        self.library_dirs: list[str] = []             # --models-dir folders for the web console library
+        self.initial_model_dirs: list[str] = []       # parent folders of CLI --model files for first-run discovery
+        self.bind_host: str = "127.0.0.1"
+        self.bind_port: int = 8080
+        self.engine_bin: str | None = None
+        self.mock_engine: bool = False
 
 
 @dataclass

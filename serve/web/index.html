@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="google" content="notranslate">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>AETHER — Local Blackwell Console</title>
+<title>AETHER - Local Blackwell Console</title>
 <link rel="icon" href="web/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="fonts/geist-latin-wght.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/geist-mono-latin-wght.woff2" as="font" type="font/woff2" crossorigin>
@@ -27,7 +27,7 @@
       <div class="ae-dd" id="dd-model">
         <button type="button" class="model-pill" id="btn-model" aria-haspopup="menu" aria-expanded="false">
           <span class="status-dot" id="model-dot" data-state="idle"></span>
-          <span class="mp-name" id="model-name">Connecting…</span>
+          <span class="mp-name" id="model-name">Connecting...</span>
           <span class="mp-meta mono" id="model-meta"></span>
           <svg class="ic sm chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.2L8 9.8l3.5-3.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
@@ -37,6 +37,9 @@
 
     <nav class="ae-nav" role="tablist" aria-label="Workspace views">
       <button type="button" class="nav-tab" role="tab" data-view="console" aria-selected="true">Console</button>
+      <button type="button" class="nav-tab" role="tab" data-view="models" aria-selected="false">
+        Models <span class="nav-badge mono" id="nav-models-badge" hidden>0</span>
+      </button>
       <button type="button" class="nav-tab" role="tab" data-view="chat" aria-selected="false">Chat</button>
       <button type="button" class="nav-tab" role="tab" data-view="requests" aria-selected="false">
         Requests <span class="nav-badge mono" id="nav-req-badge" hidden>0</span>
@@ -45,10 +48,16 @@
     </nav>
 
     <div class="tb-right">
-      <button type="button" class="pill-btn mono" id="btn-copy-addr" title="Copy OpenAI base URL">
-        <span id="addr-text">127.0.0.1:8090</span>
-      </button>
-      <button type="button" class="pill-btn accent" id="btn-share" title="Benchmark & Share Card">
+      <div class="ae-dd ae-dd-right" id="dd-connect">
+        <button type="button" class="pill-btn mono" id="btn-copy-addr" aria-haspopup="dialog" aria-expanded="false" title="Connect external tools (Claude Code, Cursor, Python, curl)">
+          <svg class="ic sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.4 9.6l3.2-3.2M5.2 6.8L3.7 8.3a2.5 2.5 0 1 0 3.5 3.5l1.5-1.5M10.8 9.2l1.5-1.5a2.5 2.5 0 1 0-3.5-3.5L7.3 5.7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+          <span id="addr-text">127.0.0.1:8080</span>
+          <span class="conn-label-sm">Connect</span>
+          <svg class="ic sm chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.2L8 9.8l3.5-3.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <div class="ae-pop pop-connect" id="pop-connect" hidden role="dialog" aria-label="Connect external tools"></div>
+      </div>
+      <button type="button" class="pill-btn accent" id="btn-share" title="Benchmark &amp; Share Card">
         <svg class="ic sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 12.5h10M4.5 9.5l2.5-3 2.5 2 3-4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
         <span>Bench &amp; Share</span>
       </button>
@@ -57,6 +66,9 @@
       </button>
     </div>
   </header>
+
+  <!-- Global Status / Action Toast -->
+  <div class="ae-toast mono" id="ae-toast" hidden role="status" aria-live="polite"></div>
 
   <!-- API Key Lock Overlay (only shown if server returns 401) -->
   <div class="ae-lock" id="ae-lock" hidden>
@@ -78,14 +90,15 @@
 
     <!-- ==================== VIEW 1: CONSOLE ==================== -->
     <section class="ae-view" id="view-console" aria-label="Console telemetry">
-      <!-- Live Loading / Idle Notice Banner (when loading or unloaded) -->
+      <!-- Live Loading / Error / Sleep / Idle Notice Banner -->
       <div class="ae-banner" id="load-banner" hidden>
         <div class="banner-top">
-          <span class="status-dot" data-state="loading"></span>
-          <strong id="load-title">Loading model weights…</strong>
+          <span class="status-dot" id="load-dot" data-state="loading"></span>
+          <strong id="load-title">Loading model weights...</strong>
           <span class="mono muted" id="load-pct"></span>
+          <div class="banner-actions" id="load-actions"></div>
         </div>
-        <div class="banner-bar"><div class="banner-fill" id="load-fill"></div></div>
+        <div class="banner-bar" id="load-bar-wrap"><div class="banner-fill" id="load-fill"></div></div>
       </div>
 
       <!-- Row 1: Hero Throughput Charts (Decode + Prefill) -->
@@ -95,7 +108,7 @@
             <div>
               <div class="kicker">DECODE THROUGHPUT</div>
               <div class="metric-row">
-                <span class="metric-val mono" id="m-decode">—</span>
+                <span class="metric-val mono" id="m-decode">--</span>
                 <span class="metric-unit mono">tok/s</span>
                 <span class="metric-tag mono" id="m-decode-phase" hidden></span>
               </div>
@@ -103,7 +116,7 @@
             <div class="stat-chips" id="m-decode-chips"></div>
           </div>
           <div class="chart-well" id="chart-decode"></div>
-          <div class="card-foot mono" id="foot-decode">Waiting for decode activity…</div>
+          <div class="card-foot mono" id="foot-decode">Waiting for decode activity...</div>
         </article>
 
         <article class="ae-card chart-card">
@@ -111,7 +124,7 @@
             <div>
               <div class="kicker">PREFILL &amp; SPECULATION</div>
               <div class="metric-row">
-                <span class="metric-val mono violet" id="m-prefill">—</span>
+                <span class="metric-val mono violet" id="m-prefill">--</span>
                 <span class="metric-unit mono">tok/s</span>
               </div>
             </div>
@@ -129,7 +142,7 @@
           <div class="card-head tight">
             <div>
               <h2 class="card-title">Context core</h2>
-              <p class="card-sub">32 &times; 8 core sample &mdash; Hare-Niemeyer exact proportions, filling bottom-up left-to-right.</p>
+              <p class="card-sub">32 &times; 8 core sample, Hare-Niemeyer exact proportions filling bottom-up left-to-right.</p>
             </div>
             <span class="mono badge" id="ctx-pct-badge">0%</span>
           </div>
@@ -151,13 +164,13 @@
           <div class="card-head tight">
             <div>
               <h2 class="card-title">Residency map &amp; fit bar</h2>
-              <p class="card-sub">Ether runs on GPU; violet on peer GPU; sand on CPU/RAM &mdash; offload is a neutral fact, not an alarm.</p>
+              <p class="card-sub">Ether runs on GPU; violet on peer GPU; sand on CPU/RAM. Offload is a neutral fact, not an alarm.</p>
             </div>
-            <span class="mono badge ether" id="exp-hit-badge">—</span>
+            <span class="mono badge ether" id="exp-hit-badge">--</span>
           </div>
           <div class="strata-well">
             <canvas id="canvas-experts" class="strata-canvas" width="640" height="160" aria-label="Expert tier residency map"></canvas>
-            <div class="strata-meta mono" id="exp-map-meta">Waiting for expert placement…</div>
+            <div class="strata-meta mono" id="exp-map-meta">Waiting for expert placement...</div>
           </div>
           <div class="fit-bars" id="fit-bars"></div>
         </article>
@@ -186,53 +199,131 @@
       </article>
     </section>
 
-    <!-- ==================== VIEW 2: CHAT STUDIO ==================== -->
-    <section class="ae-view" id="view-chat" aria-label="Interactive chat" hidden>
-      <div class="chat-shell">
-        <div class="chat-header">
-          <div class="chat-hdr-left">
-            <span class="mono muted" id="chat-model-label">—</span>
-            <span class="chat-mini-ctx" id="chat-mini-ctx" title="Conversation token budget"></span>
+    <!-- ==================== VIEW 2: MODELS LIBRARY ==================== -->
+    <section class="ae-view" id="view-models" aria-label="Local model library" hidden>
+      <article class="ae-card lib-header-card">
+        <div class="card-head tight lib-head-row">
+          <div>
+            <div class="kicker">LOCAL PACK DISCOVERY</div>
+            <h2 class="card-title">Aether Model Library</h2>
+            <p class="card-sub" id="lib-hw-strip">Inspecting local hardware...</p>
           </div>
-          <div class="chat-hdr-right">
-            <label class="effort-wrap mono">
-              <span>Effort</span>
-              <select id="chat-effort" class="ae-select mono">
-                <option value="none">off</option>
-                <option value="low">low</option>
-                <option value="medium">medium</option>
-                <option value="high" selected>high</option>
-              </select>
-            </label>
-            <button type="button" class="toggle-chip" id="btn-chat-docs" aria-pressed="false" title="Allow assistant to query live Aether telemetry and docs/">
-              <span class="chip-dot"></span>
-              <span>Aether Docs</span>
+          <div class="lib-head-actions">
+            <button type="button" class="ae-btn primary" id="btn-lib-pick" hidden>
+              <svg class="ic sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.7l1.3 1.5h5A1.5 1.5 0 0 1 14 6v5.5A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5v-7z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+              <span>Browse Folder</span>
             </button>
-            <button type="button" class="mini-btn" id="btn-chat-new">New chat</button>
+            <button type="button" class="ae-btn" id="btn-lib-rescan">Rescan</button>
           </div>
         </div>
 
-        <div class="chat-feed" id="chat-feed" role="log" aria-live="off"></div>
+        <form id="lib-add-form" class="lib-add-form">
+          <input type="text" id="lib-folder-input" class="ae-input mono" placeholder="Paste a folder containing .aether models (e.g. D:\Models\Aether or ~/models)" autocomplete="off">
+          <button type="submit" class="ae-btn">Add Folder</button>
+        </form>
 
-        <div class="chat-composer-wrap">
-          <div class="chat-composer">
-            <textarea id="chat-input" rows="1" placeholder="Ask anything… (Enter to send, Shift+Enter for newline)" aria-label="Chat message"></textarea>
-            <button type="button" class="ae-btn primary" id="btn-chat-send">Send</button>
+        <div class="lib-folders" id="lib-folders"></div>
+        <div class="lib-notice mono" id="lib-notice" hidden role="status"></div>
+        <div class="lib-scan-errs mono" id="lib-scan-errs" hidden></div>
+      </article>
+
+      <div class="lib-grid" id="lib-models-grid">
+        <article class="ae-card"><div class="empty-state">Scanning model library...</div></article>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 3: CHAT STUDIO ==================== -->
+    <section class="ae-view" id="view-chat" aria-label="Interactive chat" hidden>
+      <div class="chat-workspace" id="chat-workspace">
+        <div class="chat-sb-backdrop" id="chat-sb-backdrop" hidden></div>
+        <!-- Collapsible Persistent Chat History Sidebar -->
+        <aside class="chat-sidebar" id="chat-sidebar" aria-label="Saved chats">
+          <div class="chat-sb-head">
+            <span class="kicker">CHATS</span>
+            <div style="display:flex;gap:6px;align-items:center">
+              <button type="button" class="mini-btn" id="btn-sb-new">+ New</button>
+              <button type="button" class="mini-btn chat-sb-close" id="btn-sb-close" aria-label="Close chats sidebar">&times;</button>
+            </div>
           </div>
-          <div class="chat-hint mono">
-            <span id="chat-hint-left">Direct OpenAI streaming via /v1/chat/completions</span>
-            <span id="chat-token-est"></span>
+          <div class="chat-sb-list" id="chat-sb-list" role="listbox" aria-label="Saved conversations"></div>
+        </aside>
+
+        <div class="chat-shell" id="chat-main">
+          <div class="chat-drop-overlay" id="chat-drop-overlay" hidden>
+            <div class="drop-card">
+              <strong>Drop images or code/text files</strong>
+              <span class="mono muted small">Images attach for vision models; code &amp; text files attach cleanly to your prompt</span>
+            </div>
+          </div>
+
+          <div class="chat-header">
+            <div class="chat-hdr-left">
+              <button type="button" class="mini-btn" id="btn-chat-history" aria-pressed="true" title="Toggle chat history drawer">Chats</button>
+              <span class="mono muted chat-model-tag" id="chat-model-label">--</span>
+              <span class="chat-mini-ctx mono muted small" id="chat-mini-ctx" title="Estimated conversation token usage"></span>
+            </div>
+            <div class="chat-hdr-right">
+              <label class="effort-wrap mono">
+                <span>Effort</span>
+                <select id="chat-effort" class="ae-select mono">
+                  <option value="none">off</option>
+                  <option value="low">low</option>
+                  <option value="medium">medium</option>
+                  <option value="high" selected>high</option>
+                </select>
+              </label>
+
+              <div class="ae-dd ae-dd-right" id="dd-tune">
+                <button type="button" class="mini-btn" id="btn-chat-tune" aria-haspopup="dialog" aria-expanded="false" title="Sampling parameters, presets, and system prompt">
+                  <span>Tune</span>
+                  <span class="tune-dot" id="tune-dot" hidden></span>
+                </button>
+                <div class="ae-pop pop-tune" id="pop-tune" hidden role="dialog" aria-label="Chat parameters"></div>
+              </div>
+
+              <button type="button" class="toggle-chip" id="btn-chat-docs" aria-pressed="false" title="Allow assistant to query live Aether telemetry and docs/">
+                <span class="chip-dot"></span>
+                <span>Aether Docs</span>
+              </button>
+              <button type="button" class="mini-btn" id="btn-chat-export" title="Export current conversation to Markdown">Export .md</button>
+              <button type="button" class="mini-btn" id="btn-chat-new">New chat</button>
+            </div>
+          </div>
+
+          <div class="chat-status-banner mono" id="chat-status-banner" hidden></div>
+
+          <div class="chat-feed" id="chat-feed" role="log" aria-live="off"></div>
+
+          <div class="chat-composer-wrap">
+            <div class="chat-edit-bar mono" id="chat-edit-bar" hidden>
+              <span>Editing earlier message (subsequent turns will be replaced on send)</span>
+              <button type="button" class="mini-btn" id="btn-edit-cancel">Cancel edit</button>
+            </div>
+            <div class="chat-attach-bar" id="chat-attach-bar" hidden></div>
+            <div class="chat-vision-warn mono" id="chat-vision-warn" hidden role="alert"></div>
+            <div class="chat-composer">
+              <input type="file" id="chat-file-input" hidden multiple accept="image/*,.txt,.md,.py,.js,.ts,.tsx,.jsx,.rs,.c,.h,.cpp,.hpp,.cu,.cuh,.json,.yaml,.yml,.toml,.csv,.log,.sh,.ps1,.sql,.html,.css,.xml">
+              <button type="button" class="icon-btn chat-attach-btn" id="btn-chat-attach" title="Attach image (vision) or code/text file" aria-label="Attach file">
+                <svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.2 7.3L6.9 12.6a3 3 0 1 1-4.2-4.2l6.1-6.1a2 2 0 1 1 2.8 2.8L5.8 10.9a1 1 0 1 1-1.4-1.4l5.1-5.1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <textarea id="chat-input" rows="1" placeholder="Ask anything... (Paste images, drop code/text files, Enter to send)" aria-label="Chat message"></textarea>
+              <button type="button" class="ae-btn primary" id="btn-chat-send">Send</button>
+            </div>
+            <div class="chat-hint mono">
+              <span id="chat-hint-left">Direct OpenAI streaming via /v1/chat/completions</span>
+              <span id="chat-token-est"></span>
+            </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- ==================== VIEW 3: REQUESTS MONITOR ==================== -->
+    <!-- ==================== VIEW 4: REQUESTS MONITOR ==================== -->
     <section class="ae-view" id="view-requests" aria-label="API Request Monitor" hidden>
       <div class="req-layout">
         <aside class="ae-card req-sidebar">
           <div class="req-controls">
-            <input type="search" id="req-search" class="ae-input mono" placeholder="Filter by id, path, or model…" autocomplete="off">
+            <input type="search" id="req-search" class="ae-input mono" placeholder="Filter by id, path, or model..." autocomplete="off">
             <div class="req-bar">
               <div class="seg" id="req-filter">
                 <button type="button" data-rf="all" aria-pressed="true">All <em id="rc-all">0</em></button>
@@ -251,7 +342,7 @@
       </div>
     </section>
 
-    <!-- ==================== VIEW 4: HARDWARE ==================== -->
+    <!-- ==================== VIEW 5: HARDWARE ==================== -->
     <section class="ae-view" id="view-hardware" aria-label="Hardware telemetry" hidden>
       <div class="hw-grid" id="hw-gpus"></div>
       <div class="grid-2 hw-sys-grid" id="hw-system"></div>
@@ -263,7 +354,7 @@
   <footer class="ae-footer mono">
     <button type="button" class="foot-ticker" id="foot-ticker" title="Jump to live logs">
       <span class="live-dot" id="sse-dot"></span>
-      <span id="foot-ticker-text">Connecting to Aether telemetry stream…</span>
+      <span id="foot-ticker-text">Connecting to Aether telemetry stream...</span>
     </button>
     <div class="foot-right">
       <span id="foot-session"></span>

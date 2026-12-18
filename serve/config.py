@@ -624,6 +624,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--mock-engine", action="store_true",
                     help="run a scripted engine instead of the model, for clients and tests (no --model needed)")
     ap.add_argument("--model", help="the .aether model file: weights, tokenizer, sampling and vision come from it")
+    ap.add_argument("--models-dir", action="append", default=[], metavar="DIR",
+                    help="folder to scan for .aether model packs in the web console library (repeatable)")
     ap.add_argument("--engine-bin", help=argparse.SUPPRESS)      # set by `aether serve`
     ap.add_argument("--alias", help="the model name the API reports (default: the name stored in the model file)")
     ap.add_argument("--max-running", type=running_count, metavar="N",

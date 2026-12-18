@@ -221,6 +221,32 @@ def remote_reason(client_address, headers) -> str:
     return ""
 
 
+def loopback_browser_allowed(client_address, headers) -> bool:
+    """True when a request came directly from a local loopback client (CLI or this server's own localhost page)
+    with no reverse-proxy forwarding headers, no DNS rebinding Host, and no cross-origin Fetch/Origin headers."""
+    if not peer_of(client_address) or not loopback_peer(peer_of(client_address)):
+        return False
+    if headers is None or headers.defects or headers.get_payload():
+        return False
+    names = [k.lower().replace("_", "-") for k in headers.keys()]
+    if any(n in FORWARDING_HEADERS or n.startswith(FORWARDING_PREFIXES) for n in names):
+        return False
+    hosts = headers.get_all("Host") or []
+    if len(hosts) != 1 or not _loopback_host(hosts[0]):
+        return False
+    sfs = headers.get_all("Sec-Fetch-Site") or []
+    if any(v.strip().lower() not in ("same-origin", "none") for v in sfs):
+        return False
+    origins = headers.get_all("Origin") or []
+    host_l = hosts[0].strip().lower()
+    for orig in origins:
+        o = orig.strip().rstrip("/").lower()
+        scheme, sep, rest = o.partition("://")
+        if not sep or scheme not in ("http", "https") or rest != host_l:
+            return False
+    return True
+
+
 def origins_of(value, key: str, wildcard: bool) -> list[str]:
     """An origin or list of origins (scheme://host[:port], no path); "*" only when `wildcard`; a bad entry raises."""
     if value is None or value == "" or value == []:

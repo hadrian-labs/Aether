@@ -21,7 +21,7 @@ Aether pairs native Blackwell tensor-core execution with mixed-precision per-exp
 - **Per-Head Q/K Channel Scaling (`KVC1`):** Optional `kv_scales` pack section applies reciprocal post-RoPE scaling to `Q` and `K` across 1-GPU, peer, and layer-split modes.
 - **Balanced 2-GPU Peer Striping & Elastic KV:** Slot-exact per-layer MoE striping, two-GPU `int8` bit-plane vocabulary screening for equal- or lower-bandwidth peer cards, and verified mixed-`v8` elastic KV growth out to `128K+` context.
 - **CUDA 13.2 `IQ{1..3}_S` Safety Fix:** Explicit shift-and-mask byte extraction (`packed_byte`) avoids the CUDA 13.2 `cicc` miscompilation bug on `IQ{1..3}_S` kernels for users compiling on CUDA 13.2.
-- **Self-Contained Serving & Web Console:** Single OpenAI & Anthropic API server (`aether serve`) with real-time VRAM/slot/TPS telemetry, speculative drafting (`dflash2` / `dspark` / `mtp`), and zero model-conversion dependencies.
+- **Self-Contained Serving & Web Console:** Single OpenAI & Anthropic API server (`aether serve`) with zero-CLI local `.aether` folder discovery, live pre-load VRAM fit estimation, guided load settings, Chat Studio (vision/code drop, saved history, Markdown export, sampling presets), one-click Claude Code / Cursor / Python connect snippets, and real-time VRAM/slot/TPS telemetry.
 
 ---
 
@@ -129,6 +129,16 @@ hf download HadrianLabs/Inkling-2-Mini-Hadrian-Aether \
 ### 2. Launch the Server
 
 *(On Windows, replace `./bin/aether` with `.\bin\aether.exe` and `\` line continuations with `^` in Command Prompt or `` ` `` in PowerShell.)*
+
+#### Zero-CLI Web Console & Model Library (Easiest)
+
+Start Aether with no `--model` flag (or point it at a folder of `.aether` packs) to discover models, check live VRAM fit on your GPUs, tweak context/KV/drafter settings, and load or swap packs straight from the browser:
+
+```bash
+./bin/aether serve --open
+# Or pre-register a folder of .aether packs:
+./bin/aether serve ./my-models --port 8090 --open
+```
 
 #### Single 16 GB Blackwell GPU (e.g., RTX 5060 Ti 16 GB, `32 GB+` RAM safe)
 

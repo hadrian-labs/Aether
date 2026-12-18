@@ -20,6 +20,8 @@ from serve.api import responses as responses_api
 from serve.api.logs import stream_logs
 from serve.api.responses import error_body as responses_error_body
 from serve import ROOT
+from serve import library as model_library
+from serve.engine import suspend
 from serve.api.anthropic import anthropic_collect, anthropic_events
 from serve.api.documents import sources as document_sources
 from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy,
@@ -34,7 +36,7 @@ from serve.frontend import anthropic_to_messages, forced_call, openai_to_message
 from serve.api.openai import checked_n, checked_return_progress, checked_stream_options, finish_reason, openai_chunks, openai_collect
 from serve.api.responses import ResponsesError
 from serve.prompt import CTX_SLACK, PromptText, primed
-from serve.security import host_allowed, host_names_for, key_matches, origin_allowed, peer_of, remote_reason
+from serve.security import host_allowed, host_names_for, key_matches, loopback_browser_allowed, origin_allowed, peer_of, remote_reason
 from serve.live import AnswerNowRefused
 from serve.monitor import clear as clear_monitor, gather
 from serve.router import POOL_PREFIX_CHARS, Router
@@ -84,6 +86,10 @@ OWN_PAGE_ROUTES = {
     "/api/totals-reset": "totals can be reset",
     "/v1/vram": "the VRAM reserve can be changed",
     "/v1/trace": "a trace dump can be written",
+    "/api/library/folders": "model library folders can be changed",
+    "/api/library/pick-folder": "the native folder picker can be opened",
+    "/api/library/load": "a model can be loaded from the library",
+    "/api/library/estimate": "VRAM fit can be estimated",
 }
 _CORS_HEADER_RE = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z, ]+")
 # What this server offers beyond the OpenAI, Anthropic and llama.cpp APIs, listed under /props "aether"
@@ -323,6 +329,49 @@ def make_handler(target: Service | Router):
             why = "remote-only" if shared.image_sources.remote_only else remote_reason(self.client_address, self.headers)
             return replace(shared.image_sources, local=not why, why=why, peer=peer_of(self.client_address))
 
+        def _is_loopback(self) -> bool:
+            """True when the request came directly from a local loopback client or this server's own localhost page."""
+            return loopback_browser_allowed(self.client_address, self.headers)
+
+        def _library_mut_allowed(self, *, strict_loopback: bool = False) -> bool:
+            if strict_loopback:
+                if not self._is_loopback():
+                    self._json(403, {"error": {"type": "forbidden",
+                                               "message": "native folder picker is only available from this machine (localhost)"}})
+                    return False
+                return True
+            if not self._is_loopback() and not shared.api_key:
+                self._json(403, {"error": {"type": "forbidden",
+                                           "message": "accessing or modifying the model library from another machine requires --api-key"}})
+                return False
+            return True
+
+        def _library_snapshot(self) -> dict:
+            data = model_library.scan_library(
+                host=getattr(shared, "bind_host", "127.0.0.1"),
+                port=getattr(shared, "bind_port", 8080),
+            )
+            cur = router.shown() if router.services else None
+            active_path = getattr(cur.engine, "model_path", None) if cur is not None else None
+            if active_path:
+                try:
+                    active_path = os.path.realpath(active_path)
+                except OSError:
+                    pass
+            return {
+                **data,
+                "is_loopback": self._is_loopback(),
+                "active_model": cur.model if cur is not None else None,
+                "active_path": active_path,
+                "active_loaded": cur.loaded() if cur is not None else False,
+                "active_loading": bool(cur.loading) if cur is not None else False,
+                "active_asleep": bool(getattr(cur.engine, "asleep", False)) if cur is not None else False,
+                "sleep_supported": suspend.available(),
+                "sleep_unavailable_reason": None if suspend.available() else ("windows" if os.name == "nt" else "driver"),
+                "engine_available": bool(getattr(shared, "engine_bin", None) or getattr(shared, "mock_engine", False)),
+                "mock_engine": bool(getattr(shared, "mock_engine", False)),
+            }
+
         def _client_cancel(self) -> threading.Event:
             """The event set when this request's client hangs up, watched from the first call."""
             if self.cancel is None:
@@ -533,10 +582,22 @@ def make_handler(target: Service | Router):
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            if self.path.split("?")[0] == "/api-monitor/":
+                self.send_response(302)
+                self.send_header("Location", "/api-monitor")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if path in ("", "/api-monitor"):                # one shell serves both views; it is inert without the data, so it needs no key
                 body = (ROOT / "serve" / "web" / "index.html").read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Security-Policy",
+                                 "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                                 "img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; "
+                                 "object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("X-Frame-Options", "DENY")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -574,11 +635,17 @@ def make_handler(target: Service | Router):
                         self.end_headers()
                         self.wfile.write(body)
                         return
+                    if name is None and router.idle:
+                        self._json(200, router.starting_frame())
+                        return
                     shown = router.shown() if name is None else router.service_for(name)
                     if shown is None:
                         self._json(404, {"error": {"message": "model not found"}})
                     else:
                         self._json(200, router.metrics(shown))
+            elif path == "/api/library":
+                if self._authorized() and self._library_mut_allowed():
+                    self._json(200, self._library_snapshot())
             elif path in ("/api/docs/search", "/api/docs/read", "/api/salty/config"):
                 if self._authorized():
                     self._salty(path)
@@ -595,6 +662,11 @@ def make_handler(target: Service | Router):
                 if router.registering and not router.services:
                     return self._json(503, {"status": "starting", "service": "aether", "api_key": bool(shared.api_key),
                                             "startup": router.registry.status()}, {"Retry-After": str(RETRY_AFTER_S)})
+                if router.idle:
+                    return self._json(200, {"status": "idle", "max_context": 0, "model": None,
+                                            "images": False, "api_key": bool(shared.api_key),
+                                            "loaded": False, "loading": False, "service": "aether",
+                                            "percent": None, "swap": None})
                 shown = router.shown()
                 load = shown.load_progress()
                 body = {"status": "ok", "max_context": shown.engine.max_context, "model": shown.model,
@@ -614,6 +686,8 @@ def make_handler(target: Service | Router):
             elif path == "/status":
                 if not self._authorized():                  # it shows the last answer's tail
                     return
+                if router.idle:
+                    return self._json(200, {"busy": False, "queued": 0, "idle": True})
                 shown = router.shown()
                 with shown.status_lock:
                     s = dict(shown.status)
@@ -652,6 +726,9 @@ def make_handler(target: Service | Router):
                     self._props()
             elif path == "/slots":
                 if self._authorized():
+                    if router.idle:
+                        self._json(200, [])
+                        return
                     shown = router.shown()
                     loaded = not hasattr(shown.engine, "alive") or shown.engine.alive()
                     self._json(200, shown.slot_table()[0] if loaded else [])
@@ -686,6 +763,9 @@ def make_handler(target: Service | Router):
             if path == "/api/monitor/clear":
                 return self._json(200, clear_monitor(router.services))
             if path == "/unload":                            # unload between requests
+                if router.idle:
+                    self._json(200, {"status": "not loaded"})
+                    return
                 try:
                     r = router.unload(router.shown())
                 except EngineStuck as e:
@@ -694,6 +774,10 @@ def make_handler(target: Service | Router):
                 self._json(409 if r == "busy" else 200, {"status": r})
                 return
             if path == "/load":                              # load ahead of a request
+                if router.idle:
+                    self._json(409, {"error": {"type": "invalid_request_error",
+                                               "message": "no model configured yet; load a .aether pack from the Models tab"}})
+                    return
                 self.svc = router.shown()
                 try:
                     self._take_turn()
@@ -714,6 +798,9 @@ def make_handler(target: Service | Router):
                 if path in ("/sleep", "/wake"):
                     if req:
                         raise ValueError("send an empty JSON object")
+                    if router.idle:
+                        self._json(409, {"status": "not loaded", "reason": "no model is loaded"})
+                        return
                     result = router.sleep_control(wake=path == "/wake")
                     code = (200 if result in ("asleep", "awake") else 409 if result == "busy"
                             else 501 if result == "unsupported" else 503)
@@ -722,11 +809,107 @@ def make_handler(target: Service | Router):
                         body = {**result.fields, "status": str(result), "reason": result.reason}
                     self._json(code, body)
                     return
+                if path == "/api/library/folders":
+                    if not self._library_mut_allowed():
+                        return
+                    action = str(req.get("action") or "").strip().lower()
+                    folder = req.get("path")
+                    if action == "add":
+                        model_library.add_folder(folder, include_resolved_in_error=self._is_loopback())
+                    elif action == "remove":
+                        target = model_library._norm_dir(folder)
+                        tkey = model_library._path_key(target)
+                        model_library.remove_folder(folder)
+                        shared.library_dirs = [d for d in getattr(shared, "library_dirs", [])
+                                               if model_library._path_key(d) != tkey]
+                        shared.initial_model_dirs = [d for d in getattr(shared, "initial_model_dirs", [])
+                                                     if model_library._path_key(d) != tkey]
+                    else:
+                        raise ValueError("action: expected 'add' or 'remove'")
+                    self._json(200, self._library_snapshot())
+                    return
+                if path == "/api/library/pick-folder":
+                    if not self._library_mut_allowed(strict_loopback=True):
+                        return
+                    try:
+                        chosen = model_library.pick_folder_native()
+                    except RuntimeError as e:
+                        if str(e) == "picker_open":
+                            self._json(409, {"error": {"type": "conflict",
+                                                       "message": "folder picker dialog is already open (check your desktop taskbar)"}})
+                            return
+                        self._json(501, {"error": {"type": "unsupported",
+                                                   "message": f"native folder picker unavailable ({e}); paste a folder path instead"}})
+                        return
+                    except Exception as e:
+                        self._json(501, {"error": {"type": "unsupported",
+                                                   "message": f"native folder picker unavailable ({e}); paste a folder path instead"}})
+                        return
+                    if chosen:
+                        model_library.add_folder(chosen)
+                    self._json(200, {"cancelled": chosen is None, "folder": chosen, "library": self._library_snapshot()})
+                    return
+                if path == "/api/library/estimate":
+                    if not self._library_mut_allowed():
+                        return
+                    raw_path = req.get("path")
+                    if not isinstance(raw_path, str) or not raw_path.strip():
+                        raise ValueError("path: required")
+                    state = model_library.load_library_state()
+                    allowed = list(dict.fromkeys(state.get("folders", [])))
+                    if not raw_path.lower().endswith(".aether") or not model_library.path_in_allowed_folders(raw_path, allowed):
+                        self._json(403, {"error": {"type": "forbidden", "message": "model path must be a .aether file inside an allowed library folder"}})
+                        return
+                    real_path = os.path.realpath(model_library._reject_unsafe_path(raw_path))
+                    if not real_path.lower().endswith(".aether"):
+                        self._json(403, {"error": {"type": "forbidden", "message": "resolved model path must end with .aether"}})
+                        return
+                    if not os.path.isfile(real_path):
+                        self._json(404, {"error": {"message": "model file not found"}})
+                        return
+                    opts = model_library.validate_load_options(req.get("options"))
+                    pack = model_library.inspect_pack(real_path)
+                    hw = model_library.detect_hardware()
+                    fit = model_library.estimate_fit(
+                        pack, hw, opts,
+                        host=getattr(shared, "bind_host", "127.0.0.1"),
+                        port=getattr(shared, "bind_port", 8080),
+                    )
+                    self._json(200, {"fit": fit})
+                    return
+                if path == "/api/library/load":
+                    if not self._library_mut_allowed():
+                        return
+                    if router.library_loader is None:
+                        self._json(501, {"error": {"message": "dynamic library loading is not enabled on this server"}})
+                        return
+                    raw_path = req.get("path")
+                    if not isinstance(raw_path, str) or not raw_path.strip():
+                        raise ValueError("path: required")
+                    state = model_library.load_library_state()
+                    allowed = list(dict.fromkeys(state.get("folders", [])))
+                    if not raw_path.lower().endswith(".aether") or not model_library.path_in_allowed_folders(raw_path, allowed):
+                        self._json(403, {"error": {"type": "forbidden", "message": "model path must be a .aether file inside an allowed library folder"}})
+                        return
+                    real_path = os.path.realpath(model_library._reject_unsafe_path(raw_path))
+                    if not real_path.lower().endswith(".aether"):
+                        self._json(403, {"error": {"type": "forbidden", "message": "resolved model path must end with .aether"}})
+                        return
+                    if not os.path.isfile(real_path):
+                        self._json(404, {"error": {"message": "model file not found"}})
+                        return
+                    opts = model_library.validate_load_options(req.get("options"))
+                    res = router.library_loader(real_path, opts)
+                    self._json(202, res)
+                    return
                 if path.startswith("/v1/responses/"):        # nothing is stored
                     self._json(404, responses_error_body("this server keeps no responses (stateless); send the "
                                                          "whole conversation to POST /v1/responses", code="not_found"))
                     return
                 if path in ("/v1/load", "/v1/unload", "/models/load", "/models/unload"):
+                    if router.idle:
+                        self._json(409, {"error": {"message": "no model is loaded"}})
+                        return
                     if req.get("model") is not None:
                         router.await_model(req["model"])
                     target = router.shown() if req.get("model") is None else router.service_for(req["model"])
@@ -758,6 +941,9 @@ def make_handler(target: Service | Router):
                     self._json(200, {"status": result, **target.v1_status()})
                     return
                 if path == "/api/pricing":
+                    if router.idle:
+                        self._json(409, {"error": {"message": "no model is loaded"}})
+                        return
                     shown = router.shown()
                     updates: dict[str, float | None] = {}
                     for field in ("cost_input_per_million", "cost_output_per_million",
@@ -784,6 +970,9 @@ def make_handler(target: Service | Router):
                     self._json(200, {"status": "ok", "changed": list(updates), "totals": totals})
                     return
                 if path == "/api/totals-reset":
+                    if router.idle:
+                        self._json(409, {"error": {"message": "no model is loaded"}})
+                        return
                     shown = router.shown()
                     if not shown.totals_path:
                         self._json(400, {"error": {"message": "no totals file configured"}})
@@ -807,6 +996,9 @@ def make_handler(target: Service | Router):
                         self._json(e.status, e.body())
                     return
                 if path == "/v1/vram":                       # resize the VRAM reserve
+                    if router.idle:
+                        self._json(409, {"error": {"message": "no model is loaded"}})
+                        return
                     r = req.get("reserve_mib")
                     if r is not None and (isinstance(r, bool) or not isinstance(r, int) or r < 0):
                         raise ValueError("reserve_mib: a whole number of MiB (0 or more), or null for the start's")
@@ -817,6 +1009,9 @@ def make_handler(target: Service | Router):
                         self._json(503, {"error": {"type": "server_error", "message": str(e)}})
                     return
                 if path == "/v1/trace":                      # a flight recorder dump (--trace-ring), also mid-decode
+                    if router.idle:
+                        self._json(409, {"error": {"message": "no model is loaded"}})
+                        return
                     try:
                         self._json(200, router.trace())
                     except TimeoutError as e:
@@ -831,9 +1026,13 @@ def make_handler(target: Service | Router):
                 raw_model_optional = requested is None and path in (
                     "/tokenize", "/detokenize", "/apply-template", "/v1/completions", "/api/v1/generate",
                     "/api/extra/generate/stream", "/api/extra/tokencount")
+                if router.idle:
+                    self._json(503, {"error": {"type": "server_error",
+                                               "message": "no model loaded yet; open the Models tab in the web console to load a .aether pack"}})
+                    return
                 router.await_model(requested)                # a model still being registered is waited for, bounded
                 self.svc = router.shown() if raw_model_optional else router.service_for(requested)
-                if self.svc is None and not router.multi and isinstance(requested, str) and requested.strip():
+                if self.svc is None and not router.multi and router.services and isinstance(requested, str) and requested.strip():
                     # One model loaded: the name cannot route anywhere else, so an unknown one is still served by it,
                     # as Strata and llama.cpp's single-model servers do (#456). The reply names the served model, never
                     # the requested one (below). A missing or blank name stays a 404: a conversation must name its model.
@@ -922,6 +1121,9 @@ def make_handler(target: Service | Router):
                 router.live.close(self.live)
 
         def _props(self):
+            if router.idle:
+                self._json(503, {"error": {"message": "no model loaded yet; load a .aether pack from the Models tab"}})
+                return
             name = parse_qs(urlsplit(self.path).query).get("model", [None])[0]
             svc = router.shown() if name is None else router.service_for(name)
             if svc is None:
@@ -1068,6 +1270,8 @@ def make_handler(target: Service | Router):
                     return self._json(200, DOCS_INDEX.read(one("path") or "", one("section")))
             except DocsError as e:
                 return self._json(e.status, {"error": {"message": e.message}})
+            if router.idle:
+                return self._json(409, {"error": {"message": "no model is loaded"}})
             shown = router.shown()
             if shown is None or not shown.loaded():
                 return self._json(409, {"error": {"message": "no model is loaded"}})

@@ -1,5 +1,5 @@
 "use strict";
-/* Aether Visualization Engine — 100% original Hadrian Labs telemetry visuals:
+/* Aether Visualization Engine - 100% original Hadrian Labs telemetry visuals:
    - Live Decode & Prefill TPS SVG area/line charts
    - 32x8 Context Core pixel-strata tray with Hare-Niemeyer largest-remainder rounding
    - 36x16 Expert Tier Residency pixel-strata map with live activation shimmer
@@ -201,7 +201,7 @@ const AetherViz = (function () {
       ctx.fillStyle = "#4E5868";
       ctx.font = '11px "Geist Mono", monospace';
       ctx.textAlign = "center";
-      ctx.fillText("Awaiting expert residency map…", W / 2, H / 2 + 4);
+      ctx.fillText("Awaiting expert residency map...", W / 2, H / 2 + 4);
       return;
     }
 
@@ -257,7 +257,7 @@ const AetherViz = (function () {
     const list = Array.isArray(gpus) ? gpus : [];
     const stGpus = (hwStatic && Array.isArray(hwStatic.gpus)) ? hwStatic.gpus : [];
     if (!list.length) {
-      el.innerHTML = `<div class="mono muted small">Waiting for GPU memory telemetry…</div>`;
+      el.innerHTML = `<div class="mono muted small">Waiting for GPU memory telemetry...</div>`;
       return;
     }
 
@@ -402,7 +402,7 @@ const AetherViz = (function () {
         x.font = '600 26px "Geist Mono"';
         x.fillStyle = id === "prefill" ? "#B8ABFC" : "#B8E6FA";
         x.textAlign = "right";
-        const val = r.tps != null ? Number(r.tps).toLocaleString("en-US", { minimumFractionDigits: id === "prefill" ? 0 : 1, maximumFractionDigits: id === "prefill" ? 0 : 1 }) : "—";
+        const val = r.tps != null ? Number(r.tps).toLocaleString("en-US", { minimumFractionDigits: id === "prefill" ? 0 : 1, maximumFractionDigits: id === "prefill" ? 0 : 1 }) : "--";
         x.fillText(val, L + 390, y);
         x.textAlign = "left";
         x.font = '400 18px "Geist Mono"';
@@ -422,8 +422,8 @@ const AetherViz = (function () {
         x.fillStyle = "#677282";
         x.fillText("tok/s", sx + w + 12, 366);
       };
-      stat(L, "BEST DECODE", d.dec != null ? d.dec.toFixed(1) : "—", "#B8E6FA");
-      stat(L + 360, "BEST PREFILL", d.pre != null ? Math.round(d.pre).toLocaleString("en-US") : "—", "#B8ABFC");
+      stat(L, "BEST DECODE", d.dec != null ? d.dec.toFixed(1) : "--", "#B8E6FA");
+      stat(L + 360, "BEST PREFILL", d.pre != null ? Math.round(d.pre).toLocaleString("en-US") : "--", "#B8ABFC");
     }
 
     // Hardware strip

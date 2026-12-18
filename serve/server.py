@@ -31,7 +31,7 @@ faulthandler.enable()   # a segfault leaves a Python traceback on stderr, before
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # also runnable as a script
 from serve import ROOT, service  # noqa: E402
 from serve.config import (build_parser, check_engine_flags,  # noqa: E402
-                          engine_flags_of, grammar_words, model_line, model_settings, more_samplers_on, read_config,
+                          engine_flags_of, engine_groups, grammar_words, model_line, model_settings, more_samplers_on, read_config,
                           sampling_defaults_from_config, sampling_items, shared_line, slots_text,
                           start_items, with_spec)
 from serve.engine import process as engine_process  # noqa: E402
@@ -61,6 +61,35 @@ from serve.util.text import ByteTokenizer  # noqa: E402
 
 
 SWAP_START_TRIES = 2      # a swap's load: a second try for VRAM still being released, not a third for clients to wait on
+
+
+class _LibraryMockEngine(MockEngine):
+    """Scripted mock engine with lifecycle hooks so library Load/Reload/Swap/Unload work end-to-end without GPUs."""
+
+    def __init__(self, tokenizer, script, *, model_path: str, max_context: int = 32768,
+                 batch: int = 0, info: dict | None = None):
+        super().__init__(tokenizer, script, max_context=max_context, batch=batch)
+        self.model_path = model_path
+        self.info = dict(info or {})
+        self.known_ctx = max_context
+        self.unloaded = True
+        self.asleep = False
+        self.gen = 1
+
+    def alive(self) -> bool:
+        return not self.unloaded
+
+    def restart(self, tries=None) -> None:
+        self.unloaded = False
+        self.asleep = False
+        self.gen += 1
+
+    def unload(self) -> None:
+        self.unloaded = True
+        self.asleep = False
+
+    def close(self) -> None:
+        self.unloaded = True
 
 
 class ModelError(Exception):
@@ -190,7 +219,7 @@ def pack_model(a) -> bool:
     return bool(a.model) and not (a.mock_engine and a.config)
 
 
-def check_settings(a, file_engine: list[str], cli_engine: list[str]) -> None:
+def check_settings(a, file_engine: list[str], cli_engine: list[str], *, idle_ok: bool = False) -> None:
     """What one configured model's settings alone say, with no engine and no file read; fail() for what stops the start."""
     try:
         check_gpu(a.gpu, a.gpu_mode, a.gpu_share)
@@ -199,7 +228,7 @@ def check_settings(a, file_engine: list[str], cli_engine: list[str]) -> None:
     pool = gpu_text(a.gpu_mode) == "pool"
     if pool and a.mock_engine:
         fail("gpu-mode pool needs the engine, not --mock-engine")
-    if not a.mock_engine and not (a.model and a.engine_bin):
+    if not idle_ok and not a.mock_engine and not (a.model and a.engine_bin):
         fail("the server needs --model and the engine binary: run it as aether serve --config FILE (or --mock-engine)")
     if (file_engine or cli_engine) and not a.model:
         fail("engine flags need --model")
@@ -423,13 +452,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
         gwarn_words = debug_gap_words(a.debug, known, margs) + debug_trace_words(a.debug, known, margs)
         # always built unloaded: the load itself is the lazy path's, started by the caller instead of by a request
         engine = ProcessEngine(cfg["engine_bin"], margs + gwords + gwarn_words, log=cfg.get("log"), env=env, lazy=True)
-        if cfg.get("log"):                              # follow the engine's log file
-            print(f"[server] engine log: {cfg['log']}", flush=True)
-            echo_engine_line = engine_echo(engine)
-            threading.Thread(target=tail_file, args=(logs, cfg["log"], "eng"),
-                             kwargs={"on_line": echo_engine_line,
-                                     "skip": lambda line: load_progress(line) is not None}, daemon=True).start()
-        else:
+        if not cfg.get("log"):
             ProcessEngine.stderr_sink = lambda line: logs.add("eng", line)
         if isinstance(vision, EngineVision):
             vision.attach(engine)
@@ -450,6 +473,13 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
                   video_max_tokens=a.video_max_tokens or dialect.video_max_tokens or VIDEO_MAX_TOKENS,
                   more_samplers=more_samplers, gbnf_grammar=gbnf_grammar)
     svc.logs = logs
+    if not a.mock_engine and cfg.get("log"):            # follow the engine's log file until this Service is stopped
+        print(f"[server] engine log: {cfg['log']}", flush=True)
+        echo_engine_line = engine_echo(engine)
+        threading.Thread(target=tail_file, args=(logs, cfg["log"], "eng"),
+                         kwargs={"on_line": echo_engine_line,
+                                 "skip": lambda line: load_progress(line) is not None,
+                                 "stop_event": svc.stopping}, daemon=True).start()
     svc.idle_unload_s = a.idle_unload or 0
     svc.idle_sleep_s = a.idle_sleep or 0
     svc.min_free_vram_mib = a.min_free_vram_mib or 0
@@ -541,6 +571,7 @@ def main() -> int:
         fail(f"--config: {e}")
     a = settings[0][0]                                  # the options every model shares read the same in each
     multi = len(settings) > 1
+    idle_mode = len(settings) == 1 and not a.model and not a.config and not a.mock_engine
     service.DEBUG, engine_process.REQUEST_LINES = a.debug, a.request_lines
     logs = LogBuffer()                                  # this process's and the engine's output
     sys.stdout, sys.stderr = (TeeStream(ColorStream.wrap(sys.stdout), logs, "srv"),
@@ -554,7 +585,7 @@ def main() -> int:
     # everything the settings alone can say is checked before the server listens, so a bad start exits at once; what
     # needs the engine is checked after, while the page is already up
     for m, _, file_engine, cli_engine in settings:
-        check_settings(m, file_engine, cli_engine)
+        check_settings(m, file_engine, cli_engine, idle_ok=idle_mode)
     aliases = [m[0].alias for m in settings if m[0].alias]
     for alias in aliases:
         if aliases.count(alias) > 1:
@@ -568,6 +599,26 @@ def main() -> int:
         fail(str(e))
     shared = Shared(logs)
     shared.image_sources = image_sources
+    shared.library_dirs = list(a.models_dir or [])
+    shared.initial_model_dirs = list(dict.fromkeys(
+        str(Path(m.model).resolve().parent) for m, *_ in settings if m.model and os.path.exists(m.model)
+    ))
+    shared.engine_bin = engine_bin
+    shared.mock_engine = bool(a.mock_engine)
+    # Validate CLI --models-dir entries and seed library.json once at startup so removing chips via UI sticks
+    from serve import library as model_library
+    for raw_dir in shared.library_dirs:
+        try:
+            nd = model_library._norm_dir(raw_dir)
+            if not os.path.isdir(nd):
+                print(tagged("warning", f"--models-dir not found: {raw_dir}"), flush=True)
+        except ValueError as e:
+            print(tagged("warning", f"--models-dir ignored ({e}): {raw_dir}"), flush=True)
+    init_state = model_library.load_library_state(shared.library_dirs)
+    if not init_state["folders"] and shared.initial_model_dirs:
+        model_library.load_library_state(shared.initial_model_dirs)
+    if idle_mode and not engine_bin:
+        print(tagged("warning", "no --engine-bin configured; start via 'aether serve' to enable loading models from the Models tab"), flush=True)
     if a.config:
         shared.config_entries = copy.deepcopy(read_config(a.config)["models"])
     used_argv = settings[0][1]
@@ -615,13 +666,17 @@ def main() -> int:
         print(tagged("images", f"from other machines{' and this one' if image_sources.remote_only else ''}: "
                                f"url-hosts={','.join(a.image_url_host) or '-'} "
                                f"dirs={','.join(image_sources.dirs) or '-'}"), flush=True)
-    registry = Registry([(m.alias or (Path(m.model).name if m.model else "aether"),
-                          Path(m.model).name if m.model else "aether",
-                          int(flag_value(cli_engine, "--max-context") or flag_value(file_engine, "--max-context") or 0))
-                         for m, _, file_engine, cli_engine in settings])
+    registry = Registry([] if idle_mode else [
+        (m.alias or (Path(m.model).name if m.model else "aether"),
+         Path(m.model).name if m.model else "aether",
+         int(flag_value(cli_engine, "--max-context") or flag_value(file_engine, "--max-context") or 0))
+        for m, _, file_engine, cli_engine in settings
+    ])
     router = Router([], shared=shared, registry=registry)
-    httpd = serve(router, host=a.host, port=a.port)
     here = url_host(a.host)
+    shared.bind_host = here
+    shared.bind_port = a.port
+    httpd = serve(router, host=a.host, port=a.port)
     # the one place the addresses and the APIs are printed: the server listens before the models are checked
     print(tagged("ready", f"http://{here}:{a.port}/v1  openai+anthropic  stats http://{here}:{a.port}/"
                  + (" api-key=on" if shared.api_key else "")), flush=True)
@@ -660,10 +715,128 @@ def main() -> int:
         return announce
 
     stopped = threading.Event()
+    library_load_lock = threading.Lock()
+
+    def load_from_library(model_path: str, opts: dict) -> dict:
+        """Dynamically validate, build, register, and preload a discovered .aether pack from the Models Library."""
+        from serve import library
+        with library_load_lock:
+            pack = library.inspect_pack(model_path)
+            engine_words, srv_opts = library.options_to_engine_words(opts, pack)
+            # Disambiguate alias if a DIFFERENT .aether pack already uses the same general.name
+            alias = srv_opts["alias"] or pack["name"]
+            norm_path = os.path.normcase(os.path.realpath(model_path))
+            for existing in list(router.services):
+                ex_path = getattr(existing.engine, "model_path", None)
+                ex_norm = os.path.normcase(os.path.realpath(ex_path)) if isinstance(ex_path, str) and ex_path else None
+                if existing.model == alias and ex_norm and ex_norm != norm_path:
+                    alias = Path(model_path).stem
+                    break
+            srv_opts["alias"] = alias
+
+            if a.mock_engine:
+                tdir = Path(a.tokenizer)
+                from serve.engine import modelfile
+                files = {n: (tdir / n).read_bytes() for n in modelfile.TOKENIZER_SECTIONS if (tdir / n).exists()}
+                tok = tokenizer_of(files)
+                template = files["chat_template.jinja"].decode("utf-8") if "chat_template.jinja" in files else \
+                    (ROOT / "serve/chat_template.jinja").read_text(encoding="utf-8")
+                dialect = dialect_for(pack.get("arch"), template, None)
+                m_ctx = int(opts.get("max_context") or pack.get("context_length") or 32768)
+                eng = _LibraryMockEngine(
+                    tok,
+                    a.script or [f"Thinking about it.</think>\n\nLoaded {pack['name']} in mock mode."],
+                    model_path=model_path,
+                    max_context=m_ctx,
+                    batch=a.max_running or 0,
+                    info={"arch": pack["arch"], "quant": pack["quant"], "gpu": srv_opts.get("gpu") or "0"},
+                )
+                s = Service(eng, tok, Lazy(lambda: dialect.template(template)),
+                            model_name=alias, vision=None,
+                            sampling_defaults=dict(a.sampling_launch), fit_max_tokens=a.fit_max_tokens,
+                            grammar=a.grammar, grammar_engine=True, dialect=dialect,
+                            video_max_tokens=a.video_max_tokens or dialect.video_max_tokens or VIDEO_MAX_TOKENS,
+                            more_samplers=a.more_samplers == "on", gbnf_grammar=a.gbnf_grammar == "on")
+                s.logs = logs
+                s.gpu_indices = [0]
+                s.gpu_index = 0
+                s.on_loaded = announcer(s, a)
+                router.register_dynamic_service(s)
+                library.save_model_pref(model_path, opts)
+                router.preload(s)
+                return {"status": "loading", "model": s.model, "path": model_path}
+
+            if not engine_bin:
+                raise ValueError("engine binary not configured: start via `aether serve` or pass --engine-bin")
+            m = copy.copy(a)
+            m.model = model_path
+            m.alias = alias
+            m.gpu = srv_opts["gpu"]
+            m.gpu_mode = srv_opts["gpu_mode"]
+            m.gpu_share = None
+            m.vision = srv_opts["vision"]
+            m.config = None
+            m.skipped = []
+            m.lazy = True
+            check_gpu(m.gpu, m.gpu_mode, m.gpu_share)
+            known = engine_flags_of(engine_bin)
+            # Filter optional engine flags not supported by this binary or model architecture
+            filtered_words: list[str] = []
+            for group in engine_groups(engine_words):
+                flag = group[0]
+                if known is not None and flag.startswith("--") and flag not in known:
+                    continue
+                if flag_refused(engine_bin, model_path, group):
+                    continue
+                filtered_words.extend(group)
+            plan = plan_of(m, [], filtered_words)
+            replicas = []
+            try:
+                cfg = check_model(m, [], filtered_words, [], known, plan)
+                configs = replica_configs(cfg)
+                replicas = [build_model(m, c, logs, True, known) for c in configs]
+                s = replicas[0]
+                pool = replicas if len(replicas) > 1 else []
+                for replica in replicas[1:]:
+                    replica.share_model_state(s)
+                s.cost_input_per_million = a.cost_in
+                s.cost_output_per_million = a.cost_out
+                s.cost_cache_write_per_million = a.cost_cache_write
+                s.cost_cache_hit_per_million = a.cost_cache_hit
+                router.register_dynamic_service(s, pool)
+            except ModelError as e:
+                for replica in replicas:
+                    replica.stop()
+                    if replica.vision is not None and hasattr(replica.vision, "close"):
+                        replica.vision.close()
+                raise ValueError(str(e)) from None
+            except BaseException:
+                for replica in replicas:
+                    replica.stop()
+                    if replica.vision is not None and hasattr(replica.vision, "close"):
+                        replica.vision.close()
+                raise
+            for replica in replicas:
+                replica.start_idle_unload(unloader=lambda idle_for=None, r=replica: router.unload(r, idle_for=idle_for))
+                replica.start_idle_sleep(announce=True, name=s.model)
+                replica.on_loaded = announcer(replica, m)
+            library.save_model_pref(model_path, opts)
+            router.preload(s)
+            return {"status": "loading", "model": s.model, "path": model_path}
+
+    router.library_loader = load_from_library
 
     def register() -> None:
         """Check each model with the engine and put its Service on the router, in the config's order. A model that fails
         is named and left out; the others serve."""
+        if idle_mode:
+            router.start_telemetry()
+            registry.finish()
+            print(tagged("library", f"no model loaded yet; open http://{here}:{a.port}/ to pick a folder and load a .aether model"),
+                  flush=True)
+            if a.open:
+                open_when_ready(None, f"http://{here}:{a.port}/", now=True)
+            return
         refused = (lambda path, group: flag_refused(engine_bin, path, group)) if engine_bin else None
         try:
             checked = model_settings(ap, sys.argv[1:], refused)
@@ -744,7 +917,7 @@ def main() -> int:
         if router.cache is not None:
             router.start_guard()
         registry.finish()
-        first = registry.slots[0].svc
+        first = registry.slots[0].svc if registry.slots else None
         if a.mock_engine:
             for s in services:
                 s.on_loaded()
@@ -790,7 +963,7 @@ def main() -> int:
     try:
         while True:
             time.sleep(1)                               # a timed wait keeps Ctrl+C deliverable
-            first = registry.slots[0].svc
+            first = registry.slots[0].svc if registry.slots else None
             if registry.fatal is not None:              # the checks of the whole start failed
                 rc = 2
                 raise KeyboardInterrupt

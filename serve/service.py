@@ -955,8 +955,9 @@ class Service:
             print(f"[server] {name or 'model'} sleeps after {self.idle_sleep_s:g} s idle", flush=True)
 
         def loop():
-            while True:
-                time.sleep(max(1.0, min(30.0, self.idle_sleep_s / 4)))
+            while not self.stopping.is_set():
+                if self.stopping.wait(max(1.0, min(30.0, self.idle_sleep_s / 4))):
+                    return
                 try:
                     self.sleep(idle_for=self.idle_sleep_s)
                 except EngineDied as e:                 # the next request starts it again
