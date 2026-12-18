@@ -200,7 +200,8 @@ jobs:
                - **Linux:** `python3 -m venv .venv` then `.venv/bin/pip install -r requirements.txt`
             3. Ensure **CUDA 13.x cuBLAS runtime** (`cublas64_13.dll` / `libcublas.so.13`) is available (via CUDA Toolkit 13.x on `PATH` / `LD_LIBRARY_PATH`, or `nvidia-cublas`).
             4. Launch the Web Console (`bin/aether serve --open`) or load a Hadrian Labs `.aether` pack directly:
-               - [`Qwen4-35B-A3B-Hadrian-Blackwell-V2-Aether`](https://huggingface.co/HadrianLabs/Qwen4-35B-A3B-Hadrian-Blackwell-V2-Aether)
+               - [`Qwen4-35B-A3B-Aether`](https://huggingface.co/HadrianLabs/Qwen4-35B-A3B-Aether) (Full 4-bit, 32 GB / 2x 16 GB Peer)
+               - [`Qwen4-35B-A3B-Single-GPU-Aether`](https://huggingface.co/HadrianLabs/Qwen4-35B-A3B-Single-GPU-Aether) (Single-16 GB zero-spill)
                - [`Inkling-2-Mini-Hadrian-Aether`](https://huggingface.co/HadrianLabs/Inkling-2-Mini-Hadrian-Aether)
 
             Verify integrity against `SHA256SUMS.txt`.

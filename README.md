@@ -140,7 +140,7 @@ hf download HadrianLabs/Inkling-2-Mini-Hadrian-Aether \
 Start Aether with no `--model` flag (or point it at a folder of `.aether` packs) to discover models, check live VRAM fit on your GPUs, tweak context/KV/drafter settings, and load or swap packs straight from the browser:
 
 ```bash
-./bin/aether serve --open
+./bin/aether serve --port 8090 --open
 # Or pre-register a folder of .aether packs:
 ./bin/aether serve ./my-models --port 8090 --open
 ```
