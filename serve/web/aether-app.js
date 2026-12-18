@@ -1500,7 +1500,7 @@
       </article>
       <article class="ae-card">
         <div class="kicker">AETHER ENGINE</div>
-        <h2 class="card-title">v${esc(eng.version || "1.0.1")} <span class="mono muted small">${esc(eng.commit || "")}</span></h2>
+        <h2 class="card-title">v${esc(eng.version || "1.0.2")} <span class="mono muted small">${esc(eng.commit || "")}</span></h2>
         <div class="kv-grid mono">
           <div class="kv-box"><div class="kv-k">Context Cap</div><div class="kv-v">${fmtInt(eng.max_context || 0)} tok</div></div>
           <div class="kv-box"><div class="kv-k">KV Precision</div><div class="kv-v">${esc((eng.kv || "--").toUpperCase())}</div></div>
@@ -2775,7 +2775,7 @@
           <img src="web/aether-mark.svg" alt="" width="28" height="28">
           <div>
             <div class="ae-wordmark" style="font-size:14px">AETHER</div>
-            <div class="mono muted" style="font-size:10.5px;letter-spacing:0.14em">A HADRIAN LABS PROJECT · v${esc(eng.version || "1.0.1")}</div>
+            <div class="mono muted" style="font-size:10.5px;letter-spacing:0.14em">A HADRIAN LABS PROJECT · v${esc(eng.version || "1.0.2")}</div>
           </div>
         </div>
         <button type="button" class="mini-btn" id="ab-close">Close</button>

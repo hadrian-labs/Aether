@@ -10,7 +10,7 @@ endif()
 if(WIN32 AND NOT DEFINED CMAKE_CUDA_RUNTIME_LIBRARY)
   set(CMAKE_CUDA_RUNTIME_LIBRARY Shared)
 endif()
-project(aether VERSION 1.0.0 LANGUAGES C CXX CUDA)
+project(aether VERSION 1.0.2 LANGUAGES C CXX CUDA)
 include(cmake/target_arch.cmake)
 # The version reaches the sources that print it as a header (on the include path of the targets that hold them), not
 # as a definition on every compile command: a new version recompiles those sources alone.
