@@ -31,7 +31,7 @@ Pick a folder of `.aether` packs in the **Models** tab, preview live VRAM fit ac
   --gpu 0 --drafter dflash2 --kv int8 --spec 12 \
   --max-context 65536 --ple-io direct --prefill-cpu-share 0.2 \
   --max-running 1 --vram-reserve-mib 256 --resident-experts \
-  --host 127.0.0.1 --port 8090
+  --vision dynamic --host 127.0.0.1 --port 8090
 ```
 
 ### Single 16 GB GPU - Full 4-Bit (`Qwen4-35B-A3B.aether`, 32 GB RAM safe)
@@ -41,7 +41,7 @@ Pick a folder of `.aether` packs in the **Models** tab, preview live VRAM fit ac
   --alias Qwen4-35B-A3B \
   --gpu 0 --drafter dflash2 --kv int8 --max-context 32768 \
   --vram-reserve-mib 256 --prefill-cpu-share 0.2 \
-  --host 127.0.0.1 --port 8090
+  --vision dynamic --host 127.0.0.1 --port 8090
 ```
 
 On machines with **48-64 GB+ RAM**, add `--ple-io ram` to lock the per-layer N-gram table in RAM for faster decode. On **32 GB RAM**, keep the default `--ple-io direct` (NVMe streaming).
@@ -53,7 +53,7 @@ On machines with **48-64 GB+ RAM**, add `--ple-io ram` to lock the per-layer N-g
   --alias Qwen4-35B-A3B \
   --gpu 0 --drafter dflash2 --kv int8 --max-context 131072 \
   --vram-reserve-mib 512 --spec 12 \
-  --host 127.0.0.1 --port 8090
+  --vision dynamic --host 127.0.0.1 --port 8090
 ```
 
 ### Dual 16 GB GPUs (Peer Mode, 100% VRAM Expert Residency)
@@ -63,7 +63,7 @@ On machines with **48-64 GB+ RAM**, add `--ple-io ram` to lock the per-layer N-g
   --alias Qwen4-35B-A3B \
   --gpu 0,1 --gpu-mode peer --drafter dflash2 --kv int8 --max-context 131072 \
   --spec 12 --vram-reserve-mib 256 --peer-reserve-mib 768 \
-  --host 127.0.0.1 --port 8090
+  --vision dynamic --host 127.0.0.1 --port 8090
 ```
 
 ## API Endpoints

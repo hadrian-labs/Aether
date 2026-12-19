@@ -31,7 +31,7 @@ Aether pairs native Blackwell tensor-core execution with mixed-precision per-exp
   <img src="docs/assets/benchmark-throughput.png" alt="Aether v1.0.0 Decode Throughput and Cold Prefill Context Scaling on Consumer 16 GB Blackwell GPUs" width="100%">
 </p>
 
-Measured on **Qwen4-35B-A3B** ([`Qwen4-35B-A3B.aether`](https://huggingface.co/HadrianLabs/Qwen4-35B-A3B-Aether), `31.97 GiB`) via [`hadrian-labs/evals`](https://github.com/hadrian-labs/evals) (`eval.py speed` + `eval.py run`, `temperature=0`, `seed=42`, `thinking=off`, `INT8` KV, `dflash2` speculative drafter, `--ple-io ram`, verified `0%` cached cold prefill):
+Measured on **Qwen4-35B-A3B** ([`Qwen4-35B-A3B.aether`](https://huggingface.co/HadrianLabs/Qwen4-35B-A3B-Aether), `32.81 GiB` incl. embedded BF16 vision; measured on bit-identical text/expert weights prior to appending the vision tower) via [`hadrian-labs/evals`](https://github.com/hadrian-labs/evals) (`eval.py speed` + `eval.py run`, `temperature=0`, `seed=42`, `thinking=off`, `INT8` KV, `dflash2` speculative drafter, `--ple-io ram`, verified `0%` cached cold prefill):
 
 ### Standardized Decode & Cold-Prefill Scaling (RTX 5060 Ti 16 GB)
 
@@ -110,8 +110,8 @@ The built binary is written to `bin/aether`.
 
 ### Published `.aether` Models (Prebuilt Out of the Box)
 
-- **Qwen4-35B-A3B (Full 4-Bit, 32 GB / 2x 16 GB Peer):** [`HadrianLabs/Qwen4-35B-A3B-Aether`](https://huggingface.co/HadrianLabs/Qwen4-35B-A3B-Aether) (`31.97 GiB`, mixed `NVFP4 + MXFP8` + fused Block-16 Hadamard + `dflash2`).
-- **Qwen4-35B-A3B (Single-16 GB Zero-Spill):** [`HadrianLabs/Qwen4-35B-A3B-Single-GPU-Aether`](https://huggingface.co/HadrianLabs/Qwen4-35B-A3B-Single-GPU-Aether) (`26.56 GiB`, `STQ-PAIR1 v8` Trellis, `100%` VRAM on one 16 GB card + `dflash2`).
+- **Qwen4-35B-A3B (Full 4-Bit, 32 GB / 2x 16 GB Peer):** [`HadrianLabs/Qwen4-35B-A3B-Aether`](https://huggingface.co/HadrianLabs/Qwen4-35B-A3B-Aether) (`32.81 GiB`, mixed `NVFP4 + MXFP8` + fused Block-16 Hadamard + embedded BF16 vision + `dflash2`).
+- **Qwen4-35B-A3B (Single-16 GB Zero-Spill):** [`HadrianLabs/Qwen4-35B-A3B-Single-GPU-Aether`](https://huggingface.co/HadrianLabs/Qwen4-35B-A3B-Single-GPU-Aether) (`27.38 GiB`, `STQ-PAIR1 v8` Trellis, `100%` VRAM on one 16 GB card + embedded BF16 vision + `dflash2`).
 - **Inkling-2-Mini (NVFP4 & Compact):** [`HadrianLabs/Inkling-2-Mini-Hadrian-Aether`](https://huggingface.co/HadrianLabs/Inkling-2-Mini-Hadrian-Aether) (`NVFP4` & `Compact` packs with vision + `dflash2`).
 - **DeepSeek-V4.1 (`deepseek41`):** Adapter precompiled in all release binaries (`v8` per-expert EXL3/STQ-PAIR1, `NVFP4`, `IQ1-IQ3`/`MXFP4`, Engram, vision, and `dspark`).
 
@@ -145,7 +145,26 @@ Start Aether with no `--model` flag (or point it at a folder of `.aether` packs)
 ./bin/aether serve ./my-models --port 8090 --open
 ```
 
-#### Single 16 GB Blackwell GPU (e.g., RTX 5060 Ti 16 GB, `32 GB+` RAM safe)
+#### Single 16 GB Blackwell GPU (Zero-Spill `Qwen4-35B-A3B-Single-GPU.aether`, `100%` VRAM)
+
+```bash
+./bin/aether serve Qwen4-35B-A3B-Single-GPU.aether \
+  --alias Qwen4-35B-A3B-Single-GPU \
+  --gpu 0 \
+  --drafter dflash2 \
+  --kv int8 \
+  --spec 12 \
+  --max-context 65536 \
+  --ple-io direct \
+  --prefill-cpu-share 0.2 \
+  --max-running 1 \
+  --vram-reserve-mib 256 \
+  --resident-experts \
+  --vision dynamic \
+  --host 127.0.0.1 --port 8090
+```
+
+#### Single 16 GB Blackwell GPU (Full 4-Bit `Qwen4-35B-A3B.aether`, `32 GB+` RAM safe)
 
 ```bash
 ./bin/aether serve Qwen4-35B-A3B.aether \
@@ -156,6 +175,7 @@ Start Aether with no `--model` flag (or point it at a folder of `.aether` packs)
   --max-context 32768 \
   --vram-reserve-mib 256 \
   --prefill-cpu-share 0.2 \
+  --vision dynamic \
   --host 127.0.0.1 --port 8090
 ```
 
@@ -172,6 +192,7 @@ Start Aether with no `--model` flag (or point it at a folder of `.aether` packs)
   --max-context 131072 \
   --vram-reserve-mib 512 \
   --spec 12 \
+  --vision dynamic \
   --host 127.0.0.1 --port 8090
 ```
 
@@ -187,6 +208,7 @@ Start Aether with no `--model` flag (or point it at a folder of `.aether` packs)
   --vram-reserve-mib 256 \
   --peer-reserve-mib 768 \
   --spec 12 \
+  --vision dynamic \
   --host 127.0.0.1 --port 8090
 ```
 
@@ -208,6 +230,7 @@ Once running, Aether exposes:
 - `--vram-reserve-mib N` / `--peer-reserve-mib N`: VRAM kept free for CUDA graphs, scratch buffers, and desktop display overhead (increase to `512` or `1024` if that GPU drives a monitor).
 - `--prefill-cpu-share 0.2`: Keeps `80%` of streamed prompt experts on Blackwell tensor cores rather than CPU.
 - `--spec 12`: Enables up to 12-token DFlash2 speculative verify windows when experts fit in VRAM (`0` disables speculation).
+- `--vision dynamic`: Loads an embedded BF16 vision tower (`vision/mmproj`) into pinned host RAM (`0 GiB` standing vision weights in VRAM) and transiently borrows expert-cache slots only while encoding an image. Drop the flag for text-only startup.
 
 ---
 

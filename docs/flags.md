@@ -21,3 +21,9 @@
 - `--max-context N`: Maximum KV cache length (e.g., `65536`, `131072`, `262144`).
 - `--spec N`: Maximum speculative verify window length (e.g., `12` with DFlash2 when experts fit in VRAM; `0` disables speculation).
 - `--drafter dflash2|dmtp|mtp`: Selects the drafter bundled inside the model pack.
+
+## Multimodal Vision
+
+- `--vision dynamic`: Stages an embedded BF16 vision tower (`vision/mmproj`) in pinned host RAM (`0 GiB` standing vision weights in VRAM) and briefly borrows expert-cache slots only while encoding an image, keeping `100%` VRAM text residency intact on 16 GB GPUs.
+- `--vision off` *(default)*: Disables image input and does not stage vision weights.
+- `--vision cpu` / `--vision <gpu_index>`: Runs an external vision sidecar on CPU or a dedicated GPU index (for architectures that support external sidecars; `qwen4exp` uses in-engine `--vision dynamic`).
